@@ -1,0 +1,134 @@
+
+<section class="band" id="learn">
+<div class="wrap">
+<p class="kicker">Chapter 8</p>
+<h2>Backpropagation finds which way to nudge each weight; AdamW decides how far</h2>
+<div class="grid2">
+<div class="prose">
+<h3>The idea on one weight</h3>
+<p>Model: <code>y = w·x</code>. Loss: <code>(y − t)²</code>. Take x = 2, target t = 3, current w = 0.5.</p>
+<ol>
+<li><b>Forward:</b> y = 1.0, loss = (1 − 3)² = 4.0.</li>
+<li><b>Backward (chain rule):</b> dL/dy = 2(y − t) = −4. dy/dw = x = 2. So dL/dw = −4 × 2 = <b>−8</b>. Negative means increasing w lowers the loss.</li>
+<li><b>Update:</b> w ← w − lr × gradient = 0.5 − 0.01 × (−8) = <b>0.58</b>. Now y = 1.16 and the loss is 3.39, smaller.</li>
+</ol>
+<p>Training a transformer is exactly this, done for 68.2 million weights at once. <b>Autograd</b> does the bookkeeping. During the forward pass PyTorch records every operation in a graph and keeps the intermediate tensors (<b>activations</b>) that the derivatives need. <code>loss.backward()</code> then walks the graph in reverse, multiplying local derivatives, and leaves a <code>.grad</code> tensor next to every parameter. The stored activations are why training uses far more memory than inference.</p>
+<h3>The gradient of cross-entropy is beautifully simple</h3>
+<div class="formula">∂loss / ∂logit_i = p_i − 1[i is the correct token]</div>
+<p>If the model gave <i>vulnerability</i> 0.70, <i>flaw</i> 0.20 and <i>bug</i> 0.10, and the truth is <i>vulnerability</i>, the logit gradients are −0.30, +0.20, +0.10. The update raises the right answer and lowers each wrong answer in proportion to how much probability it wrongly took. That error signal then flows back through all 16 blocks.</p>
+</div>
+<div>
+<h3>What happens in one optimizer step</h3>
+<ol class="steps">
+<li><div><b>Gradient clipping.</b> Compute the global norm ‖g‖ over all 68.2M gradients. If it's above 1.0, scale every gradient by 1/‖g‖. One bad batch can't throw the model far.</div></li>
+<li><div><b>AdamW update</b> for each weight (t = step number):
+<div class="formula">m = 0.9·m + 0.1·g          (momentum: average gradient)
+v = 0.95·v + 0.05·g²       (average squared gradient)
+m̂ = m/(1−0.9ᵗ),  v̂ = v/(1−0.95ᵗ)   (bias correction)
+w = w − lr·( m̂ / (√v̂ + 1e-8)  +  0.1·w )</div>
+Dividing by √v̂ gives every weight its own step size: rarely-updated weights (rare token embeddings) still move, and noisy ones move cautiously.</div></li>
+<li><div><b>Weight decay</b> (the 0.1·w term) pulls 2-D weight matrices gently towards zero, which regularises. It's off for norm gains, which should stay near 1. "Decoupled" (the W in AdamW) means it isn't mixed into the m and v averages.</div></li>
+<li><div><b>Zero the gradients</b> (<code>set_to_none=True</code>), ready for the next 8 micro-batches.</div></li>
+</ol>
+</div>
+</div>
+
+<h3>Learning rate schedule: 152 warmup steps, then cosine decay from 1e-3 to 1e-4</h3>
+<figure><div class="svgbox" style="padding:10px"><svg id="lrsvg" role="img" aria-label="Learning rate rises linearly to 0.001 over 152 steps, then follows a cosine curve down to 0.0001 at step 7,629." style="min-width:0;height:240px"></svg></div>
+<figcaption>Drawn from the same formula as <code>lr_at()</code> in <code>train.py</code>. <b>Warmup:</b> at step 0 Adam's averages are empty and noisy, so big steps could wreck the random initial weights. <b>Decay:</b> a high LR explores fast but bounces around, and lowering it lets the weights settle, which is why the loss often drops noticeably near the end. 1e-3 is a starting guess for a model this size; a learning-rate sweep is a worthwhile first experiment.</figcaption></figure>
+
+<h3>Precision and memory on the GPU</h3>
+<div class="grid2">
+<div class="prose">
+<p><b>Mixed precision.</b> Master weights, gradients and Adam states stay in fp32. Inside <code>torch.autocast(bfloat16)</code> the matrix multiplications run in <b>bf16</b>: 16 bits, with the same 8-bit exponent (range) as fp32 but only 7 bits of mantissa (precision). That's about 2× faster and uses half the activation memory. bf16 needs no loss scaling, unlike fp16. Norms and the loss are computed in fp32. <code>allow_tf32</code> lets the remaining fp32 matrix multiplications use TensorFloat-32 on the A100.</p>
+<p><b>torch.compile</b> traces the model into a graph and fuses small operations (the norm maths, SiLU × up) into single GPU kernels, so fewer round trips to GPU memory. The first steps are slow while it compiles, about a minute.</p>
+</div>
+<div>
+<table><thead><tr><th>Memory item</th><th class="n">Size</th></tr></thead><tbody>
+<tr><td>Weights, fp32</td><td class="n">0.27 GB</td></tr>
+<tr><td>Gradients, fp32</td><td class="n">0.27 GB</td></tr>
+<tr><td>AdamW m + v</td><td class="n">0.55 GB</td></tr>
+<tr><td>Logits (16 × 4096 × 32832), bf16 + fp32 copy for the loss</td><td class="n">≈ 13 GB</td></tr>
+<tr><td>Saved activations, 16 blocks</td><td class="n">≈ 20–30 GB</td></tr></tbody></table>
+<p class="small">These are rough estimates for micro-batch 16. The model itself is tiny; activations and logits fill the GPU. If you run out of memory, lower <code>--micro-bs</code> to 8: accumulation becomes 16 and the maths stays the same. The checkpoint (weights + Adam state) is about 0.8 GB.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="loop">
+<div class="wrap">
+<p class="kicker">Chapter 9</p>
+<h2>The run is 7,629 repetitions of one loop, with evaluation and checkpoints on a timer</h2>
+<figure><div class="svgbox">
+<svg viewBox="0 0 1180 180" role="img" aria-label="One step: set learning rate, eight micro-batches of sample, forward and backward, then clip, AdamW step, zero gradients, and periodic logging, evaluation and checkpointing.">
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="40" width="100" height="60" rx="6" fill="none" stroke="currentColor"/><text x="20" y="65" font-weight="600">set LR</text><text x="20" y="84" font-size="12">lr_at(step)</text>
+<line x1="110" y1="70" x2="138" y2="70" stroke="currentColor" marker-end="url(#a4)"/>
+<rect x="140" y="20" width="520" height="100" rx="8" fill="none" stroke="#ff4f00" stroke-dasharray="6 4"/><text x="152" y="38" font-weight="600" fill="#ff4f00">× 8 micro-batches (gradient accumulation)</text>
+<rect x="155" y="50" width="110" height="56" rx="6" fill="none" stroke="currentColor"/><text x="165" y="72" font-weight="600">sample</text><text x="165" y="90" font-size="12">16 windows, CPU→GPU</text>
+<rect x="285" y="50" width="110" height="56" rx="6" fill="none" stroke="currentColor"/><text x="295" y="72" font-weight="600">forward</text><text x="295" y="90" font-size="12">bf16 autocast</text>
+<rect x="415" y="50" width="110" height="56" rx="6" fill="none" stroke="currentColor"/><text x="425" y="72" font-weight="600">loss / 8</text><text x="425" y="90" font-size="12">cross-entropy</text>
+<rect x="545" y="50" width="100" height="56" rx="6" fill="none" stroke="currentColor"/><text x="555" y="72" font-weight="600">backward</text><text x="555" y="90" font-size="12">grads add up</text>
+<g stroke="currentColor"><line x1="265" y1="78" x2="283" y2="78" marker-end="url(#a4)"/><line x1="395" y1="78" x2="413" y2="78" marker-end="url(#a4)"/><line x1="525" y1="78" x2="543" y2="78" marker-end="url(#a4)"/><line x1="660" y1="70" x2="688" y2="70" marker-end="url(#a4)"/></g>
+<rect x="690" y="40" width="100" height="60" rx="6" fill="none" stroke="currentColor"/><text x="700" y="65" font-weight="600">clip ‖g‖≤1</text>
+<line x1="790" y1="70" x2="808" y2="70" stroke="currentColor" marker-end="url(#a4)"/>
+<rect x="810" y="40" width="110" height="60" rx="6" fill="none" stroke="currentColor"/><text x="820" y="65" font-weight="600">AdamW step</text><text x="820" y="84" font-size="12">+ zero grads</text>
+<line x1="920" y1="70" x2="938" y2="70" stroke="currentColor" marker-end="url(#a4)"/>
+<rect x="940" y="20" width="230" height="100" rx="8" fill="none" stroke="currentColor"/>
+<text x="952" y="44">every 10: print loss, tok/s</text><text x="952" y="68">every 250: eval 5 domains → log.csv</text><text x="952" y="92">every 500: save ckpt.pt (atomic)</text>
+<text x="10" y="160" fill-opacity=".75">One step ≈ 524,288 tokens. At an estimated 120–180K tokens/s on an A100 that is about 3–4.5 seconds, and the whole run is about 6–9 hours. The speed test will replace these guesses with a measured number.</text>
+</g></svg></div></figure>
+
+<div class="grid3">
+<div class="card"><h4>Before the real run</h4>
+<ol><li>Upload <code>data_v2/</code> (19 GB) to the pod's volume.</li>
+<li>Check the GPU with <code>nvidia-smi</code>, and the library versions.</li>
+<li><b>Speed test:</b> 100–200 steps. Confirm the loss starts near 10.4, read tok/s and peak memory, then compute the time and cost.</li>
+<li>Choose <code>--micro-bs</code>: as large as fits.</li>
+<li>Start the real run inside <code>tmux</code> so it survives a disconnect.</li></ol></div>
+<div class="card"><h4>What to watch while it runs</h4>
+<ul><li>Loss: 10.4 → below 6 within a few hundred steps → slow decline.</li>
+<li>A <b>loss spike</b> that doesn't recover, or <code>nan</code>: stop, resume from the last checkpoint with a lower LR.</li>
+<li>tok/s: should be steady. A drop means the data loader or disk is the bottleneck.</li>
+<li>val loss per domain: should track train loss. Overfitting is unlikely below one epoch.</li>
+<li><b>MFU</b> (model FLOPs utilisation) = achieved FLOP/s ÷ 312 TFLOP/s (A100 bf16 peak). 30–45% is typical for small models.</li></ul></div>
+<div class="card"><h4>Checkpoints and resume</h4>
+<p><code>ckpt.pt</code> holds the weights, the AdamW state, the step number, each domain's data position and the run settings. It's written to <code>ckpt.pt.tmp</code> then renamed, so a crash mid-write can't corrupt it. <code>--resume</code> restores all of it and refuses different settings; without <code>--resume</code>, training refuses to overwrite an existing checkpoint. In a CPU test a stopped and resumed run ended with identical weights. Copy checkpoints off the pod, because a stopped pod's container disk can be lost.</p></div>
+</div>
+
+<h3>Words people use about training runs</h3>
+<div class="grid3">
+<div class="card"><h4>Step, batch, micro-batch</h4><p>A step is one weight update. A batch is everything that contributes to it (128 sequences, 524,288 tokens). A micro-batch is what fits in GPU memory at once (16 sequences).</p></div>
+<div class="card"><h4>Epoch</h4><p>One full pass over a dataset. Small datasets train for many epochs. LLMs usually do ≤ 1 to a few, because repeating data more than about 4 times gives clearly diminishing returns.</p></div>
+<div class="card"><h4>Overfitting</h4><p>Train loss keeps falling while val loss rises: the model memorises instead of generalising. Watch the train/val gap. It's very unlikely here because most text is seen once at most.</p></div>
+<div class="card"><h4>Underfitting and capacity</h4><p>A 68M model can't hold everything in 4B tokens. The loss plateaus at a level set mostly by model size. That's the size term in the scaling law, and no amount of extra data removes it.</p></div>
+<div class="card"><h4>Seed and reproducibility</h4><p>Seed 1337 fixes the initial weights and the batch order. GPU kernels are not perfectly deterministic, so two runs with the same seed still differ slightly.</p></div>
+<div class="card"><h4>Scaling laws</h4><p>Loss ≈ E + A/N^α + B/D^β (Chinchilla): N = parameters, D = tokens. About 20 tokens per parameter is compute-optimal, and we use about 59 because small models keep improving past that point.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="eval">
+<div class="wrap">
+<p class="kicker">Chapter 10</p>
+<h2>Evaluation means held-out loss first, then benchmarks scored by likelihood, then reading samples</h2>
+<div class="grid2">
+<div class="prose">
+<h3>Validation loss (built into train.py)</h3>
+<p>Every 250 steps, <code>evaluate()</code> switches the model to eval mode, disables gradients, and averages the loss over the same 640 evenly spaced windows of each domain's <code>val.bin</code>. That's about 2.6M tokens per domain, all from documents the model never trains on. It writes <code>val_cyber</code>, <code>val_general</code>, <code>val_hindi</code>, <code>val_code</code> and <code>val_math</code> to <code>runs/70m/log.csv</code>: 31 rows over the run, ready to plot.</p>
+<h3>Benchmarks for a base model</h3>
+<p>A base model can't follow "Answer A, B, C or D", so multiple-choice benchmarks are scored by <b>likelihood</b>. For each candidate ending, compute the average log-probability the model assigns to it, and pick the highest. The standard tool is EleutherAI's <code>lm-evaluation-harness</code>.</p>
+<ul><li><b>HellaSwag</b> (choose the sensible continuation; chance = 25%), <b>ARC-Easy</b>, <b>PIQA</b>, <b>LAMBADA</b> (predict the last word).</li>
+<li>At 70M expect results only a little above chance on most of these. Their value is comparing <i>our</i> runs (mix A vs mix B, 50M vs 70M), not ranking against big models.</li>
+<li><b>CTI-Bench</b> and similar cyber sets make more sense after SFT. Keep them out of every training stage.</li></ul>
+</div>
+<div class="prose">
+<h3>Reading samples</h3>
+<p><code>python sample.py runs/70m/ckpt.pt "CVE-2024-"</code> generates 120 tokens with temperature 0.8 and top-k 50. Reading samples from several checkpoints shows the learning order. Early on you get random tokens, then plausible words, then grammatical nonsense, then on-topic paragraphs with confidently invented facts. That last stage is <b>hallucination</b>: the model learned what CVE text <i>looks like</i>, not a database of CVEs.</p>
+<div class="note"><b>Fair comparisons.</b> Loss depends on the tokenizer: a tokenizer that splits text into more, easier pieces gets a lower per-token loss. To compare with GPT-2 or Pythia, use bits per byte or benchmark accuracy, never raw loss.</div>
+</div>
+</div>
+</div>
+</section>

@@ -1,0 +1,185 @@
+
+<section class="band" id="bins">
+<div class="wrap">
+<p class="kicker">Chapter 5</p>
+<h2>Training reads shuffled 4,096-token windows from flat files, and every position is a training example</h2>
+<div class="grid2">
+<div class="prose">
+<h3>The .bin file is just numbers</h3>
+<p><code>data_v2/cyber/train.bin</code> is 4,401,163,418 bytes: 2,200,581,709 token ids stored as unsigned 16-bit integers (<code>uint16</code>, range 0–65,535, which fits our vocabulary of 32,832). There's no header and no document index. These are its first 40 numbers:</p>
+<p class="ids">10485 9790 6 7208 5816 371 6651 18 26 19054 477 1890 16696 199 12876 2324 438 26 19054 5681 16667 12 19054 5534 2983 199 199 23861 477 1890 16696 689 264 5093 29316 4664 3874 10057 516 563</p>
+<p>Decoded, they read: <i>"MITRE ATT&amp;CK campaign C0022: Operation Dream Job⏎Also known as: Operation North Star, Operation Interception⏎⏎Operation Dream Job was a cyber espionage operation likely conducted by L…"</i>. Id 199 is a newline.</p>
+<p><code>train.py</code> opens each file with <code>np.memmap</code>. The operating system maps the file into memory and loads only the 4 KB pages we actually touch, so 19 GB of data never has to fit in RAM.</p>
+</div>
+<div>
+<h3>Turning a window into inputs and targets</h3>
+<figure><div class="svgbox">
+<svg viewBox="0 0 560 200" role="img" aria-label="Input x is tokens 0 to T minus 1; target y is the same window shifted one position left, so each position's target is the next token.">
+<g font-family="Geist Mono, monospace" font-size="12.5" fill="currentColor">
+<text x="0" y="30" font-family="Geist, sans-serif" font-weight="600">x (input)</text>
+<text x="0" y="110" font-family="Geist, sans-serif" font-weight="600">y (target)</text>
+<g fill="none" stroke="currentColor">
+<rect x="90" y="12" width="70" height="28" rx="4"/><rect x="165" y="12" width="70" height="28" rx="4"/><rect x="240" y="12" width="70" height="28" rx="4"/><rect x="315" y="12" width="70" height="28" rx="4"/><rect x="390" y="12" width="70" height="28" rx="4"/><rect x="465" y="12" width="70" height="28" rx="4" stroke-dasharray="3 3"/>
+<rect x="90" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="165" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="240" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="315" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="390" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="465" y="92" width="70" height="28" rx="4" stroke="#ff4f00" stroke-dasharray="3 3"/></g>
+<text x="98" y="31">MITRE</text><text x="172" y="31">ĠATT</text><text x="248" y="31">&amp;</text><text x="322" y="31">CK</text><text x="398" y="31">Ġcamp</text><text x="480" y="31">…</text>
+<text x="98" y="111">ĠATT</text><text x="172" y="111">&amp;</text><text x="248" y="111">CK</text><text x="322" y="111">Ġcamp</text><text x="398" y="111">aign</text><text x="480" y="111">…</text>
+<g stroke="currentColor" stroke-opacity=".5"><line x1="125" y1="42" x2="125" y2="90"/><line x1="200" y1="42" x2="200" y2="90"/><line x1="275" y1="42" x2="275" y2="90"/><line x1="350" y1="42" x2="350" y2="90"/><line x1="425" y1="42" x2="425" y2="90"/></g>
+<text x="90" y="150" font-family="Geist, sans-serif">position 0 sees "MITRE" and must predict "ĠATT";</text>
+<text x="90" y="170" font-family="Geist, sans-serif">position 3 sees "MITRE ATT&amp;CK" and must predict "Ġcamp".</text>
+<text x="90" y="190" font-family="Geist, sans-serif" fill-opacity=".7">One window of 4,096 = 4,096 predictions, all computed at once.</text>
+</g></svg></div>
+<figcaption><code>x = arr[i : i+4096]</code>, <code>y = arr[i+1 : i+4097]</code>. Feeding the true previous tokens instead of the model's own guesses is called <b>teacher forcing</b>. Because of the causal mask (chapter 6), position 3 can't peek at position 4, so all 4,096 predictions train in a single pass.</figcaption></figure>
+</div>
+</div>
+
+<h3>From windows to one optimizer step</h3>
+<div class="grid2">
+<ol class="steps">
+<li><div>Pick how many of the 16 sequences come from each domain: <code>np.random.multinomial(16, [0.30, 0.40, 0.12, 0.10, 0.08])</code>, for example cyber 5, English 6, Hindi 2, code 2, math 1.</div></li>
+<li><div>For each sequence take the next window from a shuffled list of non-overlapping windows in that domain's file. A window doesn't have to start at a document boundary.</div></li>
+<li><div>Stack the windows into a <b>micro-batch</b> of shape (16, 4,096) and run forward and backward. Gradients <b>add up</b> in each weight's <code>.grad</code>.</div></li>
+<li><div>Repeat 8 times. This is <b>gradient accumulation</b>: 8 × 16 × 4,096 = <b>524,288 tokens per step</b> without needing the memory for 128 sequences at once.</div></li>
+<li><div>Only then clip, update the weights and zero the gradients: one <b>step</b>. 4,000,000,000 ÷ 524,288 = <b>7,629 steps</b>.</div></li>
+</ol>
+<div>
+<h4>What 4B tokens takes from each pool</h4>
+<div class="bars">
+<div class="bar"><span>English</span><i style="width:45.7%"></i><em>1.60B · 0.46×</em></div>
+<div class="bar"><span>Cyber</span><i style="width:54.5%"></i><em>1.20B · 0.55×</em></div>
+<div class="bar"><span>Hindi</span><i style="width:40%"></i><em>0.48B · 0.40×</em></div>
+<div class="bar"><span>Code</span><i style="width:26.7%"></i><em>0.40B · 0.27×</em></div>
+<div class="bar"><span>Math</span><i style="width:21.3%"></i><em>0.32B · 0.21×</em></div>
+</div>
+<p class="small">Bar = share of the pool used. One <b>epoch</b> means one full pass over a dataset, and we do less than one everywhere. In LLM pretraining you count tokens, not epochs.</p>
+</div>
+</div>
+
+<div class="grid2">
+<div class="note"><b>Hidden detail 1: why not just pick random positions?</b> Picking each start at random would repeat some text and never read other text: at 0.545 passes of the cyber pool, about 23% of the tokens read would be repeats. <code>train.py</code> instead shuffles non-overlapping windows, so no token repeats until the whole file has been used. Each pass starts at a new random offset, and the position is one number saved in the checkpoint.</div>
+<div class="note"><b>Hidden detail 2: attention crosses document boundaries.</b> A window often holds the end of one document, <code>&lt;|endoftext|&gt;</code>, then the start of an unrelated one. We use plain causal attention, so the new document can attend to the old one. The model learns that text after <code>&lt;|endoftext|&gt;</code> is unrelated (GPT-2 and GPT-3 trained this way). The alternative, <b>document masking</b>, blocks attention across the boundary. Llama 3 used it for long contexts.</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="model">
+<div class="wrap">
+<p class="kicker">Chapter 6</p>
+<h2>The transformer turns 4,096 ids into 4,096 probability distributions over the next token</h2>
+<div class="prose">
+<p>Our model (<code>model.py</code>, 109 lines) is the Llama recipe: pre-norm RMSNorm, rotary position embeddings, causal multi-head attention, SwiGLU feed-forward and tied input/output embeddings. Follow one micro-batch through it with its real shapes: B = 16 sequences, T = 4,096 positions, d = 512.</p>
+</div>
+<figure><div class="svgbox">
+<svg viewBox="0 0 1180 330" role="img" aria-label="Token ids go through the embedding table, then 16 identical blocks each with RMSNorm, attention and a residual add, then RMSNorm, SwiGLU MLP and a residual add; a final norm and the tied output matrix give logits over 32,832 tokens.">
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="120" width="110" height="70" rx="8" fill="none" stroke="currentColor"/><text x="22" y="145" font-weight="600">token ids</text><text x="22" y="165" font-family="Geist Mono" font-size="12">(16, 4096)</text><text x="22" y="181" font-size="12" fill-opacity=".7">int64</text>
+<line x1="120" y1="155" x2="150" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="152" y="120" width="130" height="70" rx="8" fill="none" stroke="#ff4f00"/><text x="164" y="145" font-weight="600">Embedding E</text><text x="164" y="165" font-family="Geist Mono" font-size="12">32832 × 512</text><text x="164" y="181" font-size="12" fill-opacity=".7">pick one row per id</text>
+<line x1="282" y1="155" x2="318" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="320" y="20" width="560" height="290" rx="10" fill="none" stroke="currentColor" stroke-dasharray="6 4"/>
+<text x="334" y="42" font-weight="600">Block (× 16, same shape, separate weights)</text>
+<line x1="320" y1="155" x2="880" y2="155" stroke="currentColor" stroke-width="2.5" stroke-opacity=".35"/>
+<text x="334" y="300" font-size="12" fill-opacity=".7">residual stream x: (16, 4096, 512), flows straight through, each sublayer adds to it</text>
+<rect x="350" y="60" width="90" height="44" rx="6" fill="none" stroke="currentColor"/><text x="360" y="87">RMSNorm</text>
+<rect x="460" y="60" width="160" height="44" rx="6" fill="none" stroke="currentColor"/><text x="470" y="80" font-weight="600">Attention</text><text x="470" y="96" font-size="12">8 heads × 64, RoPE, causal</text>
+<path d="M395 155 V104" stroke="currentColor" marker-end="url(#a3)" fill="none"/><line x1="440" y1="82" x2="458" y2="82" stroke="currentColor" marker-end="url(#a3)"/>
+<path d="M620 82 H640 V146" stroke="currentColor" fill="none" marker-end="url(#a3)"/><circle cx="640" cy="155" r="9" fill="var(--panel)" stroke="currentColor"/><text x="635" y="160">+</text>
+<rect x="660" y="206" width="90" height="44" rx="6" fill="none" stroke="currentColor"/><text x="670" y="233">RMSNorm</text>
+<rect x="660" y="60" width="200" height="44" rx="6" fill="none" stroke="currentColor"/><text x="670" y="80" font-weight="600">SwiGLU MLP</text><text x="670" y="96" font-size="12">512 → 1408 → 512</text>
+<path d="M700 164 V204" stroke="currentColor" fill="none" marker-end="url(#a3)"/>
+<path d="M750 228 H800 V106" stroke="currentColor" fill="none" marker-end="url(#a3)"/>
+<path d="M860 82 H870 V146" stroke="currentColor" fill="none" marker-end="url(#a3)"/><circle cx="866" cy="155" r="9" fill="var(--panel)" stroke="currentColor"/><text x="861" y="160">+</text>
+<line x1="880" y1="155" x2="910" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="912" y="120" width="100" height="70" rx="8" fill="none" stroke="currentColor"/><text x="924" y="145" font-weight="600">final</text><text x="924" y="163">RMSNorm</text>
+<line x1="1012" y1="155" x2="1040" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="1042" y="110" width="130" height="90" rx="8" fill="none" stroke="#ff4f00"/><text x="1054" y="135" font-weight="600">× Eᵀ (tied)</text><text x="1054" y="155">logits</text><text x="1054" y="173" font-family="Geist Mono" font-size="12">(16,4096,32832)</text><text x="1054" y="190" font-size="12" fill-opacity=".7">one score per token</text>
+<path d="M217 190 V316 H1107 V202" fill="none" stroke="#ff4f00" stroke-dasharray="4 4"/><text x="560" y="326" font-size="12" fill="#ff4f00">same matrix E used at both ends (weight tying saves 16.8M parameters)</text>
+</g></svg></div>
+<figcaption>One forward pass. Every block reads a normalised copy of the residual stream and writes its result back by addition. That addition gives gradients a direct path from the loss to the first layer.</figcaption></figure>
+
+<h3>Each piece, with the maths</h3>
+<div class="grid2">
+<div class="card"><h4>1 · Embedding lookup</h4>
+<p>Each id selects its row of <code>E</code>: a list of 512 numbers that starts random (normal, std 0.02) and is learned. This is mathematically the same as a one-hot vector times <code>E</code>, but much cheaper. Shape (16, 4096) → (16, 4096, 512).</p></div>
+<div class="card"><h4>2 · RMSNorm</h4>
+<div class="formula">y = x / sqrt(mean(x²) + 1e-5) · w</div>
+<p>This rescales every 512-vector to unit root-mean-square, then multiplies by a learned per-channel gain <code>w</code> (starting at 1). It keeps activations in a stable range as 16 blocks stack. It's computed in fp32 for accuracy. Unlike LayerNorm it doesn't subtract the mean, which is cheaper and works as well.</p></div>
+<div class="card"><h4>3 · Q, K, V projections</h4>
+<p>One matrix (512 → 1,536) makes three 512-vectors per position: <b>query</b> (what am I looking for), <b>key</b> (what do I contain), <b>value</b> (what I pass on). Each is split into 8 heads of 64 dimensions: shape (16, 8, 4096, 64). Each head can learn a different relation, such as "previous token", "matching bracket", or "the CVE id mentioned earlier".</p></div>
+<div class="card"><h4>4 · RoPE (rotary position)</h4>
+<p>Attention by itself doesn't know token order. RoPE rotates each pair of numbers (q₂ᵢ, q₂ᵢ₊₁) in q and k by an angle of position × θᵢ, with θᵢ = 10000^(−2i/64) for i = 0…31. Because of the rotation, the dot product q·k depends only on the <i>distance</i> between two positions. The 32 frequencies have wavelengths from about 6 tokens to about 47,000 tokens, so short and long distances are both visible. There are no learned parameters.</p></div>
+<div class="card"><h4>5 · Scaled dot-product attention</h4>
+<div class="formula">scores = q·kᵀ / √64
+scores[i, j] = −∞  where j &gt; i   (causal mask)
+weights = softmax(scores) over j
+out = weights · v</div>
+<p>Each position gets a weighted average of the values of all earlier positions. Dividing by √64 = 8 keeps scores from growing with dimension and saturating the softmax.</p></div>
+<div class="card"><h4>6 · Flash attention (the hidden memory trick)</h4>
+<p>The score matrix per layer is 16 × 8 × 4096 × 4096 = 2.1 billion numbers, about 8.6 GB in fp32 for one layer. <code>F.scaled_dot_product_attention</code> dispatches to a fused kernel (FlashAttention) that computes it in tiles held in on-chip memory, using an "online" softmax, and never stores the full matrix. That's why 4,096 context is affordable at all.</p></div>
+<div class="card"><h4>7 · Output projection + residual</h4>
+<p>The 8 heads' 64-dimension outputs are concatenated back to 512 and mixed by a 512 × 512 matrix, then <b>added</b> to the stream: <code>x = x + attn(norm(x))</code>. This matrix starts smaller (std 0.02/√32 ≈ 0.0035) so that the 32 residual additions don't make the stream blow up at initialisation.</p></div>
+<div class="card"><h4>8 · SwiGLU MLP</h4>
+<div class="formula">mlp(h) = W_down( SiLU(W_gate·h) ⊙ (W_up·h) )
+SiLU(z) = z · sigmoid(z)</div>
+<p>This is where most of the "knowledge" is thought to be stored: 2.16M of each block's 3.21M parameters. It works per position, with no mixing across tokens. The gate decides, per channel, how much of the <code>up</code> signal passes. Hidden size 1,408 ≈ 2.75 × 512.</p></div>
+<div class="card"><h4>9 · Why non-linearities matter</h4>
+<p>Without SiLU and softmax, 16 blocks of matrix multiplications would collapse into one big linear map and could only learn linear patterns. Other common choices: ReLU (max(0, z)), GELU (GPT-2 and BERT), SiLU/Swish (Llama, ours). Softmax inside attention is the other non-linearity.</p></div>
+<div class="card"><h4>10 · Final norm and tied head</h4>
+<p>After block 16: RMSNorm, then multiply by <b>Eᵀ</b>, the transpose of the embedding table. Each of the 32,832 tokens gets a score (a <b>logit</b>) = dot product of the final hidden vector with that token's embedding row. Shape (16, 4096, 32832): 2.15 billion logits per micro-batch.</p></div>
+</div>
+
+<h3>Where the 68,207,104 parameters live</h3>
+<div class="grid2">
+<table><thead><tr><th>Tensor</th><th>Shape</th><th class="n">Count</th></tr></thead><tbody>
+<tr><td>emb (= head)</td><td>32832 × 512</td><td class="n">16,809,984</td></tr>
+<tr><td>attn.qkv × 16</td><td>1536 × 512</td><td class="n">12,582,912</td></tr>
+<tr><td>attn.proj × 16</td><td>512 × 512</td><td class="n">4,194,304</td></tr>
+<tr><td>mlp.gate, up, down × 16</td><td>3 × 1408 × 512</td><td class="n">34,603,008</td></tr>
+<tr><td>norm gains (33 × 512)</td><td>512</td><td class="n">16,896</td></tr>
+<tr><td><b>Total</b></td><td></td><td class="n"><b>68,207,104</b></td></tr></tbody></table>
+<div>
+<div class="bars">
+<div class="bar"><span>MLP</span><i style="width:50.7%"></i><em>50.7%</em></div>
+<div class="bar"><span>Embedding</span><i class="b" style="width:24.6%"></i><em>24.6%</em></div>
+<div class="bar"><span>Attention</span><i style="width:24.6%"></i><em>24.6%</em></div>
+<div class="bar"><span>Norms</span><i style="width:.5%"></i><em>0.02%</em></div>
+</div>
+<p class="small">Counted from the real model definition on PyTorch's "meta" device (shapes only, no weights, no compute). Biases are disabled everywhere, which is standard in modern LLMs.</p>
+<div class="note"><b>Compute per token</b> ≈ 6 × 68.2M ≈ 0.41 GFLOP for the matrix multiplications (2 forward + 4 backward per weight), plus about 0.2–0.4 GFLOP for attention at 4,096 context. In total about 0.6–0.8 GFLOP per token, or about 3 × 10¹⁸ operations for 4B tokens.</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="loss">
+<div class="wrap">
+<p class="kicker">Chapter 7</p>
+<h2>Softmax turns scores into probabilities; cross-entropy measures how surprised the model was</h2>
+<div class="grid2">
+<div class="prose">
+<h3>Softmax</h3>
+<div class="formula">p_i = exp(z_i / τ) / Σ_j exp(z_j / τ)</div>
+<p>Exponentiating makes every score positive and amplifies differences. Dividing by the sum makes the 32,832 probabilities add up to 1. τ (temperature) is 1 during training and is a knob only at generation time. In practice the maximum logit is subtracted first so <code>exp</code> can't overflow, which doesn't change the result.</p>
+<h3>Cross-entropy loss</h3>
+<div class="formula">loss = − log p(correct next token)
+      averaged over all 524,288 positions in a step</div>
+<p>If the model gives the true token probability 1, the loss is 0. If it gives 0.01, the loss is 4.6. It never rewards being right by luck with low confidence. PyTorch's <code>F.cross_entropy</code> fuses log-softmax and the lookup, which is numerically safer than computing <code>log(softmax(z))</code> in two steps. We cast logits to fp32 for this.</p>
+<h3>Numbers to expect</h3>
+<ul>
+<li><b>Step 0:</b> random weights give near-uniform probabilities, so loss ≈ ln(32,832) = <b>10.40</b>. If the first logged loss is far from 10.4, something is wrong.</li>
+<li><b>Perplexity</b> = e^loss: "as uncertain as choosing among N tokens". At 10.4 that's 32,832. At loss 3.0 it's about 20.</li>
+<li>The loss falls fast in the first few hundred steps (the model learns frequent tokens, then common word pairs), then slowly for the rest of the run.</li>
+<li>Per-domain losses aren't comparable with each other: a math token holds about 2 characters, an English token about 3.4. Compare <b>bits per byte</b> = loss ÷ ln 2 ÷ (bytes per token). For example, a loss of 3.0 on English at 3.4 bytes/token is 1.27 bits per byte.</li>
+</ul>
+</div>
+<div class="demo" id="smx">
+<h4 style="margin-top:0">Try it: next token after "The attacker exploited a"</h4>
+<label for="temp" class="small">Temperature τ = <b id="tv">1.0</b></label>
+<input type="range" id="temp" min="0.1" max="2" step="0.05" value="1">
+<div class="bars" id="smxBars"></div>
+<p class="small" id="smxLoss"></p>
+<p class="small">The logits are made up to show the mechanism, not taken from our model. Low τ sharpens the distribution towards the top token. High τ flattens it, which makes "banana" plausible.</p>
+</div>
+</div>
+</div>
+</section>

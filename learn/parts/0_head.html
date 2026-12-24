@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How hextech-70m is made</title>
+<meta name="claude:search" content="A long illustrated study guide that walks through every step of building a small language model from scratch: raw web data, cleaning and deduplication, BPE tokenizer internals, batching, transformer layers, softmax and cross-entropy, backpropagation, AdamW, the training loop, evaluation, text generation, and supervised fine-tuning with chat and tool-calling templates. It has inline diagrams, a step-through BPE demo, a temperature slider and the real learning-rate schedule. Similar to a textbook chapter or an LLM-from-scratch course.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#0b0c0d,#e9eaec);--mute:light-dark(#4a4e55,#a3a8b0);
+--panel:light-dark(#ffffff,#1d1f22);--line:light-dark(#c9ccd1,#33363b);--acc:#ff4f00;--acc2:light-dark(#c23c00,#ff7a3d);
+--soft:light-dark(#f6f6f7,#191b1e);--blue:light-dark(#1f5fbf,#7fb0ff);--code:light-dark(#f3f4f6,#0f1012)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Geist,system-ui,-apple-system,Segoe UI,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.prose{max-width:760px}
+h1{font-weight:600;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px;letter-spacing:-.02em}
+h2{font-weight:600;font-size:clamp(26px,3.4vw,38px);line-height:1.1;margin:0 0 10px;letter-spacing:-.01em}
+h3{font-weight:600;font-size:20px;line-height:1.25;margin:30px 0 8px}
+h4{font-weight:600;font-size:16.5px;margin:20px 0 6px}
+p{margin:0 0 14px}
+a{color:var(--acc2)}
+.lede{font-size:19px;color:var(--mute);max-width:760px}
+.kicker{color:var(--acc2);font-weight:600;margin:0 0 6px}
+code,pre,kbd{font-family:"Geist Mono",ui-monospace,Menlo,monospace;font-size:.88em}
+code{background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;line-height:1.5;margin:0 0 16px;white-space:pre}
+pre code{background:none;padding:0;font-size:13.5px}
+.scroll{overflow-x:auto}
+nav.toc{position:sticky;top:0;z-index:5;background:var(--ink);color:var(--bg)}
+nav.toc .scroll{display:flex;gap:4px;padding:8px max(5vw,16px);white-space:nowrap}
+nav.toc a{flex:none;color:var(--bg);text-decoration:none;padding:6px 10px;border-radius:6px;font-size:14px}
+nav.toc a:hover,nav.toc a:focus-visible{background:var(--acc);color:#fff;outline:none}
+section.band:nth-of-type(even){background:var(--panel)}
+.hero{background:var(--bg)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:22px 0 0}
+.figs div{background:var(--panel);padding:12px 14px}
+.figs b{display:block;font-size:26px;font-weight:600;line-height:1.1}
+.figs span{color:var(--mute);font-size:14px}
+.figs .hot b{color:var(--acc2)}
+figure{margin:18px 0 22px}
+figure svg{display:block;width:100%;height:auto;color:var(--ink)}
+figcaption{color:var(--mute);font-size:14.5px;margin-top:8px;max-width:820px}
+.svgbox{overflow-x:auto;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:14px}
+.svgbox svg{min-width:640px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:22px;align-items:start}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;align-items:start}
+.card{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+section.band:nth-of-type(odd) .card{background:var(--panel)}
+.card h4{margin-top:0}
+.note{border-left:3px solid var(--acc);padding:10px 14px;background:var(--soft);border-radius:0 8px 8px 0;margin:14px 0 18px}
+section.band:nth-of-type(odd) .note{background:var(--panel)}
+.note b{color:var(--acc2)}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:0 0 16px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:14px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.bars{display:grid;gap:7px;margin:10px 0 18px}
+.bar{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6.5em;gap:10px;align-items:center;font-size:14.5px}
+.bar i{display:block;height:16px;background:var(--acc);border-radius:3px}
+.bar i.b{background:var(--blue)}
+.bar em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0 0 16px;display:grid;gap:8px}
+.steps li{counter-increment:s;display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:10px;align-items:start}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:1.9em;height:1.9em;border-radius:50%;background:var(--ink);color:var(--bg);font-weight:600;font-size:13px;margin-top:2px}
+.toks{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 4px;font-family:"Geist Mono",monospace;font-size:13.5px}
+.toks span{background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:1px 5px;white-space:pre}
+section.band:nth-of-type(odd) .toks span{background:var(--panel)}
+.toks span:nth-child(odd){border-color:var(--acc)}
+.toks .m{opacity:.45}
+.toks .a{background:var(--acc);color:#fff;border-color:var(--acc)}
+.ids{font-family:"Geist Mono",monospace;font-size:13px;color:var(--mute);overflow-wrap:anywhere}
+button{font:inherit;font-size:15px;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.ghost{background:transparent;color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input[type=range]{width:100%;accent-color:var(--acc);min-height:44px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0}
+.demo{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:14px 0 20px}
+section.band:nth-of-type(odd) .demo{background:var(--panel)}
+.small{font-size:14px;color:var(--mute)}
+.formula{font-family:"Geist Mono",monospace;font-size:14.5px;background:var(--code);border-radius:8px;padding:10px 14px;margin:8px 0 14px;overflow-x:auto;white-space:pre}
+dl.gl{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr);gap:6px 18px;margin:0}
+dl.gl dt{font-weight:600}
+dl.gl dd{margin:0;color:var(--ink)}
+@media(max-width:640px){dl.gl{grid-template-columns:1fr}dl.gl dd{margin-bottom:8px}.bar{grid-template-columns:5.5em minmax(0,1fr) 5.5em}}
+ul,ol{padding-left:1.3em;margin:0 0 14px}
+li{margin:3px 0}
+.tag{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;border:1px solid var(--acc);color:var(--acc2);margin-right:4px}
+footer{background:var(--ink);color:var(--bg)}
+footer a{color:#ff8a52}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<p class="kicker">hextech-70m · study guide · December 2026</p>
+<h1>How hextech-70m is made, from a web page to a chat answer</h1>
+<p class="lede">We are training a 68.2M-parameter Llama-style model from scratch on 4 billion tokens of cyber, English, Hindi, Python/JavaScript and math text, with a 4,096-token context. This guide follows one piece of text through every stage, using our real files, real numbers and real code. Nothing here has been trained yet: training is the next step.</p>
+
+<figure>
+<div class="svgbox">
+<svg viewBox="0 0 1200 430" role="img" aria-label="The full pipeline: data sources are cleaned and deduplicated, a tokenizer is trained, text becomes token files, batches feed the transformer, loss and gradients update the weights, the checkpoint is evaluated, then supervised fine-tuning and preference tuning produce a chat model that generates answers.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+<marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff4f00"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<text x="20" y="26" font-weight="600" font-size="14">1 · Data (done)</text>
+<text x="430" y="26" font-weight="600" font-size="14">2 · Pretraining (next)</text>
+<text x="880" y="26" font-weight="600" font-size="14">3 · Post-training (later)</text>
+<line x1="410" y1="12" x2="410" y2="420" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="4 5"/>
+<line x1="860" y1="12" x2="860" y2="420" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="4 5"/>
+<!-- data column -->
+<g>
+<rect x="20" y="44" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="32" y="66" font-weight="600">Raw sources</text><text x="32" y="84">Common Crawl pages,</text><text x="32" y="100">GitHub, MITRE, NVD</text>
+<rect x="220" y="44" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="232" y="66" font-weight="600">Filter + dedup</text><text x="232" y="84">min 100 chars,</text><text x="232" y="100">exact-hash dedup</text>
+<line x1="190" y1="76" x2="218" y2="76" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="20" y="146" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="32" y="168" font-weight="600">Tokenizer training</text><text x="32" y="186">byte-level BPE,</text><text x="32" y="202">32,511 merges</text>
+<rect x="220" y="146" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="232" y="168" font-weight="600">Tokenize + split</text><text x="232" y="186">99.5% train, 0.5% val</text><text x="232" y="202">by text hash</text>
+<path d="M305 108 V128 H105 V144" fill="none" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="190" y1="178" x2="218" y2="178" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="20" y="250" width="370" height="76" rx="8" fill="var(--acc)" fill-opacity=".12" stroke="#ff4f00"/>
+<text x="34" y="274" font-weight="600">data_v2/ · uint16 token files</text>
+<text x="34" y="294">cyber 2.2B · English 3.5B · Hindi 1.2B</text><text x="34" y="312">code 1.5B · math 1.5B tokens (9.9B total, 19 GB)</text>
+<line x1="305" y1="210" x2="305" y2="248" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="20" y="366" fill-opacity=".7">Chapters 2–5</text>
+</g>
+<!-- pretrain column -->
+<g>
+<rect x="430" y="44" width="180" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="442" y="66" font-weight="600">Sample a batch</text><text x="442" y="84">128 windows × 4,096</text><text x="442" y="100">mixed 30/40/12/10/8</text>
+<line x1="390" y1="288" x2="420" y2="288" stroke="#ff4f00" marker-end="url(#ao)"/>
+<path d="M420 288 H415 V76 H428" fill="none" stroke="#ff4f00" marker-end="url(#ao)"/>
+<rect x="650" y="44" width="190" height="166" rx="8" fill="none" stroke="currentColor"/>
+<text x="662" y="66" font-weight="600">Transformer · 16 blocks</text>
+<text x="662" y="88">embed 32,832 × 512</text>
+<text x="662" y="108">RMSNorm → attention</text><text x="662" y="126">(8 heads, RoPE)</text>
+<text x="662" y="146">RMSNorm → SwiGLU MLP</text><text x="662" y="166">final norm → logits</text>
+<text x="662" y="186">softmax over 32,832</text>
+<line x1="610" y1="76" x2="648" y2="76" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="430" y="146" width="180" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="442" y="168" font-weight="600">Cross-entropy loss</text><text x="442" y="186">−log p(next token)</text><text x="442" y="202">starts at ≈ 10.4</text>
+<line x1="648" y1="178" x2="612" y2="178" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="430" y="250" width="180" height="76" rx="8" fill="none" stroke="currentColor"/>
+<text x="442" y="272" font-weight="600">Backprop</text><text x="442" y="290">gradients for all</text><text x="442" y="306">68.2M weights</text>
+<line x1="520" y1="210" x2="520" y2="248" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="650" y="250" width="190" height="76" rx="8" fill="none" stroke="currentColor"/>
+<text x="662" y="272" font-weight="600">AdamW update</text><text x="662" y="290">clip → step → zero grads</text><text x="662" y="306">LR warmup + cosine</text>
+<line x1="610" y1="288" x2="648" y2="288" stroke="currentColor" marker-end="url(#ar)"/>
+<path d="M745 250 V230 H745" fill="none"/>
+<path d="M840 288 H850 V128 H842" fill="none" stroke="#ff4f00" marker-end="url(#ao)"/>
+<text x="700" y="350" font-weight="600" fill="#ff4f00">× 7,629 steps</text>
+<rect x="430" y="356" width="180" height="56" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+<text x="442" y="378" font-weight="600">Eval every 250 steps</text><text x="442" y="396">val loss per domain</text>
+<text x="650" y="400" fill-opacity=".7">Chapters 5–10</text>
+</g>
+<!-- post column -->
+<g>
+<rect x="880" y="44" width="300" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="892" y="66" font-weight="600">Base model checkpoint</text><text x="892" y="84">continues text; does not chat yet</text><text x="892" y="100">runs/70m/ckpt.pt</text>
+<line x1="840" y1="128" x2="878" y2="90" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="880" y="146" width="300" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="892" y="168" font-weight="600">SFT</text><text x="892" y="186">chat + tool-call examples, loss only</text><text x="892" y="202">on assistant tokens</text>
+<line x1="1030" y1="108" x2="1030" y2="144" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="880" y="250" width="300" height="76" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+<text x="892" y="272" font-weight="600">Preference / RL (optional)</text><text x="892" y="290">DPO pairs, or GRPO with checkable</text><text x="892" y="306">rewards (tests, exact answers)</text>
+<line x1="1030" y1="210" x2="1030" y2="248" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="880" y="356" width="300" height="56" rx="8" fill="var(--acc)" fill-opacity=".12" stroke="#ff4f00"/>
+<text x="892" y="378" font-weight="600">Generate</text><text x="892" y="396">prompt → tokens → logits → sample → repeat</text>
+<line x1="1030" y1="326" x2="1030" y2="354" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="880" y="340" fill-opacity=".7">Chapters 11–13</text>
+</g>
+</g>
+</svg>
+</div>
+<figcaption>The whole journey. Stage 1 is finished and verified. Stage 2 runs on a rented A100. Stage 3 needs data we haven't collected yet.</figcaption>
+</figure>
+
+<div class="figs">
+<div class="hot"><b>68.2M</b><span>parameters (16.8M embedding)</span></div>
+<div class="hot"><b>4.0B</b><span>training tokens (≈ 59 per parameter)</span></div>
+<div><b>7,629</b><span>optimizer steps of 524,288 tokens</span></div>
+<div><b>32,832</b><span>vocabulary (32,768 BPE + 64 special)</span></div>
+<div><b>4,096</b><span>context length in tokens</span></div>
+<div><b>≈ 6–9 h</b><span>on one A100, about $13–20 (estimate, unmeasured)</span></div>
+</div>
+</div>
+</section>
+
+<nav class="toc" aria-label="Chapters"><div class="scroll">
+<a href="#data">2 Data</a><a href="#clean">3 Cleaning</a><a href="#tok">4 Tokenizer</a><a href="#bins">5 Batches</a><a href="#model">6 Transformer</a><a href="#loss">7 Softmax &amp; loss</a><a href="#learn">8 Learning</a><a href="#loop">9 Training run</a><a href="#eval">10 Evaluation</a><a href="#gen">11 Generation</a><a href="#sft">12 SFT</a><a href="#after">13 After SFT</a><a href="#new">14 What's new</a><a href="#hidden">15 Hidden steps</a><a href="#gloss">Glossary</a>
+</div></nav>

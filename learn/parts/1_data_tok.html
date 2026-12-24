@@ -1,0 +1,273 @@
+
+<section class="band" id="data">
+<div class="wrap">
+<p class="kicker">Chapter 2</p>
+<h2>Every source starts as rows of text and metadata, and we keep only the text</h2>
+<div class="prose">
+<p>A pretraining dataset is a very long list of documents. On Hugging Face each document is a row in a Parquet file, which is a compressed, column-oriented table format. We never download whole datasets. <code>prep_data.py</code> streams them row by row with <code>load_dataset(..., streaming=True)</code>, reads one field (<code>text</code> or <code>content</code>) and throws the rest away. The metadata still matters, though, because it records how the upstream team filtered the data before we saw it.</p>
+</div>
+
+<h3>How a web page becomes a FineWeb row</h3>
+<figure>
+<div class="svgbox">
+<svg viewBox="0 0 1180 190" role="img" aria-label="Common Crawl archives are text-extracted, filtered by URL and language, filtered for quality, near-deduplicated with MinHash, and for FineWeb-Edu scored by an educational classifier.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<g fill="none" stroke="currentColor"><rect x="10" y="30" width="150" height="110" rx="8"/><rect x="200" y="30" width="150" height="110" rx="8"/><rect x="390" y="30" width="150" height="110" rx="8"/><rect x="580" y="30" width="170" height="110" rx="8"/><rect x="790" y="30" width="170" height="110" rx="8"/><rect x="1000" y="30" width="170" height="110" rx="8" stroke="#ff4f00"/></g>
+<g stroke="currentColor"><line x1="160" y1="85" x2="198" y2="85" marker-end="url(#a2)"/><line x1="350" y1="85" x2="388" y2="85" marker-end="url(#a2)"/><line x1="540" y1="85" x2="578" y2="85" marker-end="url(#a2)"/><line x1="750" y1="85" x2="788" y2="85" marker-end="url(#a2)"/><line x1="960" y1="85" x2="998" y2="85" marker-end="url(#a2)"/></g>
+<text x="22" y="54" font-weight="600">Common Crawl</text><text x="22" y="74">monthly web crawls,</text><text x="22" y="92">billions of pages as</text><text x="22" y="110">WARC archives</text><text x="22" y="128">(raw HTTP + HTML)</text>
+<text x="212" y="54" font-weight="600">Text extraction</text><text x="212" y="74">trafilatura strips</text><text x="212" y="92">menus, scripts and</text><text x="212" y="110">markup, keeps the</text><text x="212" y="128">main text</text>
+<text x="402" y="54" font-weight="600">URL + language</text><text x="402" y="74">adult/spam URL</text><text x="402" y="92">blocklist; language</text><text x="402" y="110">ID gives a language</text><text x="402" y="128">and a confidence</text>
+<text x="592" y="54" font-weight="600">Quality heuristics</text><text x="592" y="74">Gopher, C4 and own</text><text x="592" y="92">rules: repeated lines,</text><text x="592" y="110">too few sentences,</text><text x="592" y="128">symbol ratio, "lorem"</text>
+<text x="802" y="54" font-weight="600">MinHash dedup</text><text x="802" y="74">near-copies within a</text><text x="802" y="92">crawl collapse to one</text><text x="802" y="110">document (see</text><text x="802" y="128">chapter 3)</text>
+<text x="1012" y="54" font-weight="600">Edu classifier</text><text x="1012" y="74">an LLM scored ~450K</text><text x="1012" y="92">pages 0–5; a small</text><text x="1012" y="110">classifier copies it;</text><text x="1012" y="128">keep score ≥ 3</text>
+<text x="10" y="176" fill-opacity=".7">FineWeb: steps 1–5. FineWeb-Edu adds step 6. FineWeb-2 repeats steps 1–5 per language (1,000+ languages). Primus-FineWeb runs a cybersecurity classifier over FineWeb instead of step 6.</text>
+</g></svg>
+</div>
+<figcaption>Upstream filtering is why we can get away with light cleaning. Each team spent far more compute deciding which pages to keep than we will spend training. The FineWeb details are from the FineWeb paper and dataset cards, recalled from memory, so check the cards for exact thresholds.</figcaption>
+</figure>
+
+<h3>What one raw row of each source looks like (first row of each stream, text cut short)</h3>
+<div class="grid2">
+<div><h4>FineWeb-Edu (English) · <span class="small">field we keep: text</span></h4>
+<pre><code>{"text": "The Independent Jane\nFor all the love, romance
+   and scandal in Jane Austen’s books, ...",
+ "id": "&lt;urn:uuid:0d8a309d-...&gt;",
+ "dump": "CC-MAIN-2013-20",
+ "url": "http://austenauthors.net/the-independent-jane",
+ "file_path": "s3://commoncrawl/crawl-data/CC-MAIN-2013-20/...warc.gz",
+ "language": "en", "language_score": 0.974,
+ "token_count": 845,
+ "score": 2.75, "int_score": 3}</code></pre>
+<p class="small"><code>score</code> 2.75 is the educational classifier's output, which rounds to <code>int_score</code> 3, the minimum to be kept. <code>dump</code> names the crawl the page came from (May 2013). <code>token_count</code> uses GPT-2's tokenizer, not ours.</p></div>
+<div><h4>FineWeb-2 hin_Deva (Hindi) · <span class="small">text</span></h4>
+<pre><code>{"text": "चीन में एक समय चोरों का बड़ा आतंक था. राज्य की
+   राजधानी में ची युंग नामक एक व्यक्ति था ...",
+ "url": "http://hindizen.com/2009/05/06/making-of-a-utopian-land/",
+ "date": "2013-05-22T12:07:04Z",
+ "language": "hin", "language_score": 0.987,
+ "language_script": "Deva",
+ "minhash_cluster_size": 33, ...}</code></pre>
+<p class="small"><code>minhash_cluster_size: 33</code> means 33 near-identical copies of this page existed in the crawl and FineWeb-2 kept one. That's why our exact dedup found <b>zero</b> duplicates in Hindi.</p></div>
+<div><h4>Primus-FineWeb (cyber, gated) · <span class="small">content</span></h4>
+<pre><code>{"source": "FineWeb-Cybersecurity-Filtered",
+ "url": "http://blogs.avg.com/business/signature-based-detection/",
+ "content": "Just as there are many variants and forms of
+   electronic malware and Internet-based threats ...",
+ "time": "2013-12-31 00:00:00"}</code></pre>
+<p class="small">These are FineWeb pages a classifier judged to be about security. It supplies 2,078M of our 2,201M cyber tokens. The classifier isn't perfect: about 29% of the pages we sampled have no security words, and we chose to keep them.</p></div>
+<div><h4>Primus-Seed (cyber, gated) · <span class="small">content</span></h4>
+<pre><code>{"time": "2023-11-29 00:00:00",
+ "source": "cloudone-api-documentation",
+ "url": "https://automation.trendmicro.com/cloudone/workload-security",
+ "content": "_____\n\ntitle: Trend Micro Workload Security
+   API v50.0.2484\nlanguage_tabs:\n- shell: Shell ..."}</code></pre>
+<p class="small">Curated vendor documentation, cyber Wikipedia and MITRE pages: 64M tokens.</p></div>
+<div><h4>UltraData-Code L2, split <code>py</code> · <span class="small">content</span></h4>
+<pre><code>{"uuid": "092b1562-...",
+ "repo_name": "gagaoqphs/dunno",
+ "relative_path": "SaitamaRobot/modules/helper_funcs/filters.py",
+ "content": "from SaitamaRobot import DEV_USERS, SUDO_USERS\n
+   from telegram import Message\n ...",
+ "category": "TOOL",
+ "algo_rel_score": 0.994, "quality_score": 4.88}</code></pre>
+<p class="small">One row is one source file. OpenBMB scored each file for "algorithmic relevance" and quality, and L2 is their filtered tier. We interleave the <code>py</code> and <code>js</code> splits 2:1.</p></div>
+<div><h4>UltraData-Math L2-preview · <span class="small">content</span></h4>
+<pre><code>{"content": "Initial value problem: stuck on detail, help
+   wanted!\nNovember 11th 2008, 08:22 AM #1\nNewbie\n\n
+   Joined\n    Nov 2007\nPosts\n    9\n ...",
+ "quality_label": 4}</code></pre>
+<p class="small">A maths forum thread. You can see the forum boilerplate ("Joined", "Posts") that our quality report flagged.</p></div>
+</div>
+
+<h4>Our own cyber corpus: <code>fetch_cyber_public.py</code></h4>
+<div class="prose">
+<p>The public part is built from machine-readable files in <code>data/raw/</code>, then each item is written out as prose so it reads like a document:</p>
+<ul>
+<li><code>attack.json</code> (55 MB): MITRE ATT&amp;CK as a STIX 2.1 bundle (JSON objects for techniques, groups, software and campaigns, with relationships between them).</li>
+<li><code>cwe.zip</code>, <code>capec.xml</code>: weakness and attack-pattern catalogues in XML. <code>kev.json</code>: CISA's Known Exploited Vulnerabilities list. <code>sigma.zip</code>: detection rules in YAML.</li>
+<li><code>nvd/</code>: 223 JSON pages from the NVD API, 2,000 CVEs per page.</li>
+</ul>
+<p>Before and after for one KEV record:</p>
+</div>
+<div class="grid2">
+<pre><code>{"cveID": "CVE-2026-136858",
+ "vendorProject": "JetBrains", "product": "TeamCity",
+ "vulnerabilityName": "JetBrains TeamCity Authorization
+    Bypass Through User-Controlled Key Vulnerability",
+ "dateAdded": "2026-12-10",
+ "shortDescription": "JetBrains TeamCity On-Premises
+    contains an authorization bypass ..."}</code></pre>
+<pre><code>{"text": "MITRE ATT&amp;CK campaign C0022: Operation Dream
+ Job\nAlso known as: Operation North Star, Operation
+ Interception\n\nOperation Dream Job was a cyber
+ espionage operation likely conducted by Lazarus Group
+ that targeted the defense, aerospace, ..."}</code></pre>
+</div>
+<p class="small">Left: a raw KEV record. Right: the first line of <code>cyber_public.jsonl</code>, one ATT&amp;CK campaign turned into a document. Every source becomes the same shape, <code>{"text": ...}</code>.</p>
+</div>
+</section>
+
+<section class="band" id="clean">
+<div class="wrap">
+<p class="kicker">Chapter 3</p>
+<h2>Cleaning drops short and duplicate documents; a hash decides train or validation</h2>
+<div class="grid2">
+<div>
+<h3>What <code>prep_data.py</code> does to every document, in order</h3>
+<ol class="steps">
+<li><div><b>Stream</b> the next row from the source (sources are read in the order listed in <code>config.SOURCES</code> until the token target is reached).</div></li>
+<li><div><b>Length filter</b>: skip it if it is shorter than 100 characters (dropped: 2,611 in cyber, 4,883 in code).</div></li>
+<li><div><b>Exact dedup</b>: compute <code>hash(text)</code>, a 64-bit number. If that number is already in the <code>seen</code> set, drop the document. Otherwise add it.</div></li>
+<li><div><b>Buffer</b> 1,000 documents, then <b>tokenize them in one batch</b> (the Rust tokenizer runs them in parallel across CPU cores).</div></li>
+<li><div><b>Append</b> token id 0, <code>&lt;|endoftext|&gt;</code>, so the model can see where one document ends and the next begins.</div></li>
+<li><div><b>Split</b>: <code>blake2b(text)</code> → 64-bit number → <code>h mod 1,000,000 &lt; 5,000</code> sends the document to <code>val.bin</code> (0.5%), everything else goes to <code>train.bin</code>.</div></li>
+<li><div><b>Write</b> the ids as raw 2-byte integers by appending them to the file. Files are written as <code>.tmp</code> and renamed when complete, so a crash can never leave a half-written file that looks finished.</div></li>
+<li><div><b>Stop</b> at the target (for example 2.2B tokens) and write <code>meta.json</code> with the counts.</div></li>
+</ol>
+</div>
+<div>
+<h3>Exact duplicates removed per domain</h3>
+<div class="bars" id="dupbars"></div>
+<p class="small">Math lost almost half its stream: 742,797 exact copies against 752,000 documents kept. Code lost 23%. FineWeb-2 Hindi was already near-deduplicated upstream, so it had none left.</p>
+<div class="note"><b>Why a hash and not the text?</b> Keeping 3.2 million documents in memory to compare against would need gigabytes. Keeping 3.2 million 64-bit numbers needs about 100–200 MB in a Python set. Two different texts giving the same 64-bit hash is possible but extremely unlikely: about n²/2⁶⁵ ≈ 3 in 10 million for our largest domain.</div>
+<div class="note"><b>Why hash the text for the split instead of taking every 200th document?</b> A hash is deterministic, so the same document always lands on the same side, even after a rebuild. It is also spread evenly over all sources and over time. Deduplication runs first, so an exact copy of a validation document can't also appear in training.</div>
+</div>
+</div>
+
+<h3>Exact versus near-duplicate detection</h3>
+<div class="prose">
+<p>Our dedup only catches byte-identical documents. A page reposted with a different date line, or with an extra space, gets a completely different hash and survives. Upstream datasets use <b>MinHash with locality-sensitive hashing (LSH)</b> to catch near-copies. It works like this:</p>
+<ol>
+<li><b>Shingles.</b> Turn each document into a set of overlapping 5-word sequences ("the attacker used a phishing", "attacker used a phishing email", ...).</li>
+<li><b>Jaccard similarity.</b> Two documents' similarity = |shared shingles| / |all shingles|. Comparing every pair directly is impossible: 10⁸ documents make about 10¹⁶ pairs.</li>
+<li><b>MinHash signature.</b> Apply k different hash functions to every shingle and keep the <i>minimum</i> value from each. The chance that two documents share the same minimum for one function equals their Jaccard similarity, so a 112-number signature stands in for the whole document.</li>
+<li><b>LSH bands.</b> Cut the signature into b bands of r numbers (FineWeb: 14 bands × 8). Documents that match exactly on <i>any</i> band become a candidate pair. The chance of that is 1 − (1 − sʳ)ᵇ, which is an S-shaped curve.</li>
+<li><b>Cluster</b> the candidate pairs and keep one document per cluster. That kept document is what <code>minhash_cluster_size</code> counts from.</li>
+</ol>
+</div>
+<div class="grid2">
+<div>
+<table class="stack"><thead><tr><th>True similarity s</th><th class="n">P(flagged), 14 bands × 8</th><th>Effect</th></tr></thead><tbody>
+<tr><td>0.50</td><td class="n">5%</td><td>mostly kept apart</td></tr>
+<tr><td>0.75</td><td class="n">77%</td><td>usually merged</td></tr>
+<tr><td>0.90</td><td class="n">99.96%</td><td>always merged</td></tr></tbody></table>
+<p class="small">Computed from 1 − (1 − s⁸)¹⁴.</p>
+</div>
+<div class="card"><h4>Other dedup and filtering you'll meet</h4>
+<ul><li><b>Substring dedup</b> with suffix arrays removes repeated paragraphs (cookie banners, licence headers) even inside otherwise unique pages.</li>
+<li><b>Semantic dedup</b> embeds documents and drops ones whose meaning is too close.</li>
+<li><b>Decontamination</b> removes training documents that share long n-grams (for example 13 words) with benchmark questions, so benchmark scores aren't inflated. We keep CTI-Bench and Primus-Reasoning out of pretraining for this reason.</li>
+<li><b>PII scrubbing</b> masks emails and IPs. FineWeb masks emails, but our cyber data keeps IPs on purpose because indicators of compromise are part of the domain.</li></ul></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="tok">
+<div class="wrap">
+<p class="kicker">Chapter 4</p>
+<h2>The tokenizer turns text into integers, and it is learned from data before the model exists</h2>
+<div class="prose">
+<p>A neural network can only multiply numbers. The tokenizer is a fixed, reversible mapping from text to a list of integers (<b>token ids</b>) and back. It is trained separately, once, before the model, and must never change afterwards: id 3808 means <code>Ġattacker</code> in every one of our 9.9 billion stored tokens. A new tokenizer would mean re-tokenizing all the data and retraining the model.</p>
+</div>
+
+<h3>Why not words, and why not characters?</h3>
+<div class="grid3">
+<div class="card"><h4>Words</h4><p>The vocabulary explodes: every CVE id, IP, variable name and Hindi inflection becomes its own entry. Unseen words become <code>&lt;unk&gt;</code> and their information is lost.</p></div>
+<div class="card"><h4>Characters or bytes</h4><p>No unknowns, but sequences become about 4× longer. Attention cost grows with length, and the model has to spend its capacity learning spelling.</p></div>
+<div class="card"><h4>Subwords (BPE)</h4><p>Frequent strings become one token (<code>Ġthe</code>, <code>Ġfirewall</code>). Rare strings split into pieces, falling back to single bytes, so nothing is ever unknown.</p></div>
+</div>
+
+<h3>Step 1 of encoding: text is bytes (UTF-8)</h3>
+<div class="grid2">
+<div class="prose">
+<p>Every character becomes 1–4 bytes. English letters are 1 byte. Devanagari letters are 3 bytes: <code>स</code> (U+0938) is <code>E0 A4 B8</code> and <code>ा</code> (U+093E) is <code>E0 A4 BE</code>. Our Hindi test sentence has 32 characters but 84 bytes. A byte-level tokenizer starts from the 256 possible byte values, so it can encode any text in any language, including binary junk.</p>
+<p>To make bytes printable, byte-level BPE maps each byte to a visible Unicode character. That's why you see <code>Ġ</code> for a space (byte 0x20), <code>Ċ</code> for a newline and <code>à¤</code> for the Devanagari lead bytes <code>E0 A4</code> inside the vocabulary. These are not mojibake; it is just a display trick.</p>
+</div>
+<div class="card">
+<h4>Our 32,768 learned entries are built like this</h4>
+<div class="bars">
+<div class="bar"><span>byte alphabet</span><i class="b" style="width:2%"></i><em>256</em></div>
+<div class="bar"><span>&lt;|endoftext|&gt;</span><i class="b" style="width:.5%"></i><em>1 (id 0)</em></div>
+<div class="bar"><span>learned merges</span><i style="width:99%"></i><em>32,511</em></div>
+<div class="bar"><span>chat/tool specials</span><i class="b" style="width:2%"></i><em>+64 → 32,832</em></div>
+</div>
+<p class="small">256 + 1 + 32,511 = 32,768. Then <code>add_special_tokens.py</code> appended 64 ids (32,768–32,831). About 26% of the vocabulary contains Devanagari.</p>
+</div>
+</div>
+
+<h3>Step 2: the pre-tokenizer cuts text into chunks that merges may never cross</h3>
+<pre><code>'s|'t|'re|'ve|'m|'ll|'d| ?[\p{L}\p{M}]+| ?\p{N}{1,3}| ?[^\s\p{L}\p{M}\p{N}]+|\s+(?!\S)|\s+</code></pre>
+<div class="prose">
+<p>The regex splits text into English contractions, runs of letters <b>plus combining marks</b> (so Hindi matras stay attached to their letters, which is the fix over GPT-2), numbers in groups of up to 3 digits, punctuation runs, and whitespace. A leading space stays attached to the following word. Real output from our tokenizer:</p>
+</div>
+<div class="toks"><span>The</span><span>Ġattacker</span><span>Ġused</span><span>ĠCVE</span><span>-</span><span>202</span><span>4</span><span>-</span><span>340</span><span>0</span><span>Ġto</span><span>Ġgain</span><span>ĠRCE</span><span>Ġon</span><span>Ġthe</span><span>Ġfirewall</span><span>.</span></div>
+<p class="small">The digits are chunked left to right in threes, so "2024" becomes "202"+"4". That stops the tokenizer from wasting vocabulary on thousands of specific years, ports and CVE numbers.</p>
+
+<h3>Step 3: BPE training learns merge rules by counting pairs</h3>
+<div class="prose">
+<p><b>Byte Pair Encoding</b> training is a greedy loop. (1) Split every chunk of the training text into single bytes. (2) Count how often each adjacent pair occurs, weighted by how often the chunk occurs. (3) Merge the most frequent pair everywhere into one new symbol and record the rule. (4) Repeat until the vocabulary is full. We trained on about 400M characters mixed cyber 25 / English 28 / Hindi 20 / code 17 / math 10, which took minutes. Try it on the classic toy corpus:</p>
+</div>
+<div class="demo" id="bpe">
+<div class="row"><button id="bpeNext">Next merge</button><button id="bpeRun" class="ghost">Run 10</button><button id="bpeReset" class="ghost">Reset</button><span class="small" id="bpeInfo"></span></div>
+<div id="bpeWords"></div>
+<p class="small" style="margin:10px 0 4px">Merge rules learned so far, in order:</p>
+<div class="toks" id="bpeRules"></div>
+</div>
+<div class="prose">
+<p>Our real merge list starts like this (ranks 1–8). The very first merge joins <code>à</code>+<code>¤</code>, the bytes <code>E0 A4</code> that begin most Devanagari characters. It's the most frequent pair in the corpus because every Hindi letter carries it:</p>
+</div>
+<div class="toks"><span>à + ¤</span><span>Ġ + à¤</span><span>à + ¥</span><span>Ġ + Ġ</span><span>à¤ + ¾</span><span>Ġ + t</span><span>ĠĠ + ĠĠ</span><span>Ġ + a</span><span>i + n</span><span>h + e</span><span>Ġt + he</span></div>
+<p class="small">Rank 1,000 is <code>Ġex + ec</code>. The last merges (rank ≈ 32,500) are rare whole words such as <code>Ġreported + ly</code>, <code>ĠAm + endment</code>, <code>Ġspread + s</code>. Spaces merging into runs (<code>ĠĠ + ĠĠ</code>) are what make code indentation cheap.</p>
+
+<h3>Step 4: encoding new text replays the merges by rank</h3>
+<div class="prose">
+<p>For each pre-token: convert it to bytes → visible characters, then repeatedly apply the <b>lowest-ranked</b> merge that is present until none applies, then look up each final piece's id. Decoding goes the other way: ids → strings → bytes → UTF-8 text. The tokenizer is lossless (our round-trip check passed on every domain). Real outputs:</p>
+</div>
+<div class="grid2">
+<div class="card"><h4>Cyber, 60 characters → 18 tokens</h4>
+<div class="toks"><span>The</span><span>Ġattacker</span><span>Ġused</span><span>ĠCVE</span><span>-</span><span>202</span><span>4</span><span>-</span><span>340</span><span>0</span><span>Ġto</span><span>Ġgain</span><span>ĠR</span><span>CE</span><span>Ġon</span><span>Ġthe</span><span>Ġfirewall</span><span>.</span></div>
+<p class="ids">695 3808 977 2670 13 3907 20 13 32426 16 313 3123 492 5644 418 277 8647 14</p>
+<p class="small">"RCE" wasn't frequent enough to earn its own token, so it becomes <code>ĠR</code> + <code>CE</code>.</p></div>
+<div class="card"><h4>Hindi, 32 characters / 84 bytes → 9 tokens</h4>
+<div class="toks"><span>साइ</span><span>बर</span><span> हमले</span><span> में</span><span> डेटा</span><span> चोरी</span><span> हो</span><span> गया</span><span>।</span></div>
+<p class="ids">31845 1834 10234 388 13322 14153 517 967 367</p>
+<p class="small">Shown decoded. "साइबर हमले में डेटा चोरी हो गया।" GPT-2's tokenizer needs about 7.4 tokens per Hindi word, against about 1.4 for ours.</p></div>
+<div class="card"><h4>Python, 51 characters → 16 tokens</h4>
+<div class="toks"><span>def</span><span>Ġis</span><span>_</span><span>admin</span><span>(</span><span>user</span><span>):</span><span>ĊĠĠĠ</span><span>Ġreturn</span><span>Ġuser</span><span>.</span><span>role</span><span>Ġ==</span><span>Ġ"</span><span>admin</span><span>"</span></div>
+<p class="small">Newline plus 3 spaces is one token (<code>ĊĠĠĠ</code>), and the 4th space rides on <code>Ġreturn</code>.</p></div>
+<div class="card"><h4>LaTeX, 46 characters → 21 tokens</h4>
+<div class="toks"><span>The</span><span>Ġintegral</span><span>Ġ$\</span><span>int</span><span>_</span><span>0</span><span>^</span><span>1</span><span>Ġx</span><span>^</span><span>2</span><span>\,</span><span>dx</span><span>Ġ=</span><span>Ġ\</span><span>frac</span><span>{</span><span>1</span><span>}{</span><span>3</span><span>}$.</span></div>
+<p class="small">Maths is the densest domain: about 2 characters per token, against about 3.4 for English prose.</p></div>
+</div>
+
+<h3>Tokens per word on our own samples (lower is better)</h3>
+<div class="grid2">
+<div class="bars">
+<div class="bar"><span>Hindi</span><i style="width:18.8%"></i><em>1.39 vs 7.41</em></div>
+<div class="bar"><span>English</span><i style="width:19.4%"></i><em>1.44 vs 1.34</em></div>
+<div class="bar"><span>Math</span><i style="width:24.2%"></i><em>1.79 vs 2.06</em></div>
+<div class="bar"><span>Cyber</span><i style="width:26.6%"></i><em>1.97 vs 2.38</em></div>
+<div class="bar"><span>Code</span><i style="width:41.4%"></i><em>3.07 vs 4.79</em></div>
+</div>
+<p class="small">Bars: ours. The second number is GPT-2's tokenizer on the same text. English is the only domain where we lose (by 7%), because a quarter of our 32K vocabulary went to Devanagari. Fewer tokens per word means more text fits in the 4,096 window and less compute per document.</p>
+</div>
+
+<h3>Special tokens</h3>
+<div class="grid2">
+<table class="stack"><thead><tr><th>Id</th><th>Token</th><th>Used for</th></tr></thead><tbody>
+<tr><td>0</td><td><code>&lt;|endoftext|&gt;</code></td><td>document boundary in pretraining</td></tr>
+<tr><td>32768–32770</td><td><code>&lt;|system|&gt;</code> <code>&lt;|user|&gt;</code> <code>&lt;|assistant|&gt;</code></td><td>chat roles (SFT)</td></tr>
+<tr><td>32771–32773</td><td><code>&lt;|tools|&gt;</code> <code>&lt;|tool_call|&gt;</code> <code>&lt;|tool_result|&gt;</code></td><td>function calling (SFT)</td></tr>
+<tr><td>32774</td><td><code>&lt;|end|&gt;</code></td><td>end of one turn: generation stops here</td></tr>
+<tr><td>32775–32831</td><td><code>&lt;|reserved_0..56|&gt;</code></td><td>spare, so the model never needs resizing</td></tr></tbody></table>
+<div class="prose"><p>A special token is matched as a whole string <i>before</i> pre-tokenization, so it always becomes exactly one id and can never be produced by ordinary text. The chat ids never appear in pretraining data, so their embedding rows stay at their random initial values until SFT teaches them. <code>decode()</code> hides special tokens by default; pass <code>skip_special_tokens=False</code> to see them.</p>
+<h4>Where the tokenizer is used</h4>
+<ul><li><code>prep_data.py</code>: once, offline, for all 9.9B tokens.</li>
+<li><code>train.py</code>: <b>never</b>. Training reads ids straight from the <code>.bin</code> files. The model has no idea the tokenizer exists.</li>
+<li><code>sample.py</code> and any chat app: encode the prompt, decode every generated id.</li>
+<li>SFT: render conversations into the chat template, then encode.</li></ul></div>
+</div>
+<div class="note"><b>Vocabulary size is a trade-off.</b> At 32,832 × 512 the embedding table is 16.8M of our 68.2M parameters (25%). A 65K vocabulary would compress text about 10% better but make the table about 40% of the model, and rare tokens would be seen too seldom to learn well. Large models use 100K–260K because for them the table is a small share.</div>
+</div>
+</section>

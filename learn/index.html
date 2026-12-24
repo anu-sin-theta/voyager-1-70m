@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How hextech-70m is made</title>
+<meta name="claude:search" content="A long illustrated study guide that walks through every step of building a small language model from scratch: raw web data, cleaning and deduplication, BPE tokenizer internals, batching, transformer layers, softmax and cross-entropy, backpropagation, AdamW, the training loop, evaluation, text generation, and supervised fine-tuning with chat and tool-calling templates. It has inline diagrams, a step-through BPE demo, a temperature slider and the real learning-rate schedule. Similar to a textbook chapter or an LLM-from-scratch course.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#e9eaec,#141517);--ink:light-dark(#0b0c0d,#e9eaec);--mute:light-dark(#4a4e55,#a3a8b0);
+--panel:light-dark(#ffffff,#1d1f22);--line:light-dark(#c9ccd1,#33363b);--acc:#ff4f00;--acc2:light-dark(#c23c00,#ff7a3d);
+--soft:light-dark(#f6f6f7,#191b1e);--blue:light-dark(#1f5fbf,#7fb0ff);--code:light-dark(#f3f4f6,#0f1012)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Geist,system-ui,-apple-system,Segoe UI,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.prose{max-width:760px}
+h1{font-weight:600;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px;letter-spacing:-.02em}
+h2{font-weight:600;font-size:clamp(26px,3.4vw,38px);line-height:1.1;margin:0 0 10px;letter-spacing:-.01em}
+h3{font-weight:600;font-size:20px;line-height:1.25;margin:30px 0 8px}
+h4{font-weight:600;font-size:16.5px;margin:20px 0 6px}
+p{margin:0 0 14px}
+a{color:var(--acc2)}
+.lede{font-size:19px;color:var(--mute);max-width:760px}
+.kicker{color:var(--acc2);font-weight:600;margin:0 0 6px}
+code,pre,kbd{font-family:"Geist Mono",ui-monospace,Menlo,monospace;font-size:.88em}
+code{background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;line-height:1.5;margin:0 0 16px;white-space:pre}
+pre code{background:none;padding:0;font-size:13.5px}
+.scroll{overflow-x:auto}
+nav.toc{position:sticky;top:0;z-index:5;background:var(--ink);color:var(--bg)}
+nav.toc .scroll{display:flex;gap:4px;padding:8px max(5vw,16px);white-space:nowrap}
+nav.toc a{flex:none;color:var(--bg);text-decoration:none;padding:6px 10px;border-radius:6px;font-size:14px}
+nav.toc a:hover,nav.toc a:focus-visible{background:var(--acc);color:#fff;outline:none}
+section.band:nth-of-type(even){background:var(--panel)}
+.hero{background:var(--bg)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:22px 0 0}
+.figs div{background:var(--panel);padding:12px 14px}
+.figs b{display:block;font-size:26px;font-weight:600;line-height:1.1}
+.figs span{color:var(--mute);font-size:14px}
+.figs .hot b{color:var(--acc2)}
+figure{margin:18px 0 22px}
+figure svg{display:block;width:100%;height:auto;color:var(--ink)}
+figcaption{color:var(--mute);font-size:14.5px;margin-top:8px;max-width:820px}
+.svgbox{overflow-x:auto;background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:14px}
+.svgbox svg{min-width:640px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:22px;align-items:start}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;align-items:start}
+.card{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+section.band:nth-of-type(odd) .card{background:var(--panel)}
+.card h4{margin-top:0}
+.note{border-left:3px solid var(--acc);padding:10px 14px;background:var(--soft);border-radius:0 8px 8px 0;margin:14px 0 18px}
+section.band:nth-of-type(odd) .note{background:var(--panel)}
+.note b{color:var(--acc2)}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:0 0 16px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--mute);font-size:14px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.bars{display:grid;gap:7px;margin:10px 0 18px}
+.bar{display:grid;grid-template-columns:7.5em minmax(0,1fr) 6.5em;gap:10px;align-items:center;font-size:14.5px}
+.bar i{display:block;height:16px;background:var(--acc);border-radius:3px}
+.bar i.b{background:var(--blue)}
+.bar em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0 0 16px;display:grid;gap:8px}
+.steps li{counter-increment:s;display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:10px;align-items:start}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:1.9em;height:1.9em;border-radius:50%;background:var(--ink);color:var(--bg);font-weight:600;font-size:13px;margin-top:2px}
+.toks{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 4px;font-family:"Geist Mono",monospace;font-size:13.5px}
+.toks span{background:var(--soft);border:1px solid var(--line);border-radius:4px;padding:1px 5px;white-space:pre}
+section.band:nth-of-type(odd) .toks span{background:var(--panel)}
+.toks span:nth-child(odd){border-color:var(--acc)}
+.toks .m{opacity:.45}
+.toks .a{background:var(--acc);color:#fff;border-color:var(--acc)}
+.ids{font-family:"Geist Mono",monospace;font-size:13px;color:var(--mute);overflow-wrap:anywhere}
+button{font:inherit;font-size:15px;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.ghost{background:transparent;color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input[type=range]{width:100%;accent-color:var(--acc);min-height:44px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0}
+.demo{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:14px 0 20px}
+section.band:nth-of-type(odd) .demo{background:var(--panel)}
+.small{font-size:14px;color:var(--mute)}
+.formula{font-family:"Geist Mono",monospace;font-size:14.5px;background:var(--code);border-radius:8px;padding:10px 14px;margin:8px 0 14px;overflow-x:auto;white-space:pre}
+dl.gl{display:grid;grid-template-columns:minmax(0,12em) minmax(0,1fr);gap:6px 18px;margin:0}
+dl.gl dt{font-weight:600}
+dl.gl dd{margin:0;color:var(--ink)}
+@media(max-width:640px){dl.gl{grid-template-columns:1fr}dl.gl dd{margin-bottom:8px}.bar{grid-template-columns:5.5em minmax(0,1fr) 5.5em}}
+ul,ol{padding-left:1.3em;margin:0 0 14px}
+li{margin:3px 0}
+.tag{display:inline-block;font-size:13px;padding:1px 8px;border-radius:99px;border:1px solid var(--acc);color:var(--acc2);margin-right:4px}
+footer{background:var(--ink);color:var(--bg)}
+footer a{color:#ff8a52}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero" id="top">
+<div class="wrap">
+<p class="kicker">hextech-70m · study guide · December 2026</p>
+<h1>How hextech-70m is made, from a web page to a chat answer</h1>
+<p class="lede">We are training a 68.2M-parameter Llama-style model from scratch on 4 billion tokens of cyber, English, Hindi, Python/JavaScript and math text, with a 4,096-token context. This guide follows one piece of text through every stage, using our real files, real numbers and real code. Nothing here has been trained yet: training is the next step.</p>
+
+<figure>
+<div class="svgbox">
+<svg viewBox="0 0 1200 430" role="img" aria-label="The full pipeline: data sources are cleaned and deduplicated, a tokenizer is trained, text becomes token files, batches feed the transformer, loss and gradients update the weights, the checkpoint is evaluated, then supervised fine-tuning and preference tuning produce a chat model that generates answers.">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+<marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff4f00"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<text x="20" y="26" font-weight="600" font-size="14">1 · Data (done)</text>
+<text x="430" y="26" font-weight="600" font-size="14">2 · Pretraining (next)</text>
+<text x="880" y="26" font-weight="600" font-size="14">3 · Post-training (later)</text>
+<line x1="410" y1="12" x2="410" y2="420" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="4 5"/>
+<line x1="860" y1="12" x2="860" y2="420" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="4 5"/>
+<!-- data column -->
+<g>
+<rect x="20" y="44" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="32" y="66" font-weight="600">Raw sources</text><text x="32" y="84">Common Crawl pages,</text><text x="32" y="100">GitHub, MITRE, NVD</text>
+<rect x="220" y="44" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="232" y="66" font-weight="600">Filter + dedup</text><text x="232" y="84">min 100 chars,</text><text x="232" y="100">exact-hash dedup</text>
+<line x1="190" y1="76" x2="218" y2="76" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="20" y="146" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="32" y="168" font-weight="600">Tokenizer training</text><text x="32" y="186">byte-level BPE,</text><text x="32" y="202">32,511 merges</text>
+<rect x="220" y="146" width="170" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="232" y="168" font-weight="600">Tokenize + split</text><text x="232" y="186">99.5% train, 0.5% val</text><text x="232" y="202">by text hash</text>
+<path d="M305 108 V128 H105 V144" fill="none" stroke="currentColor" marker-end="url(#ar)"/>
+<line x1="190" y1="178" x2="218" y2="178" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="20" y="250" width="370" height="76" rx="8" fill="var(--acc)" fill-opacity=".12" stroke="#ff4f00"/>
+<text x="34" y="274" font-weight="600">data_v2/ · uint16 token files</text>
+<text x="34" y="294">cyber 2.2B · English 3.5B · Hindi 1.2B</text><text x="34" y="312">code 1.5B · math 1.5B tokens (9.9B total, 19 GB)</text>
+<line x1="305" y1="210" x2="305" y2="248" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="20" y="366" fill-opacity=".7">Chapters 2–5</text>
+</g>
+<!-- pretrain column -->
+<g>
+<rect x="430" y="44" width="180" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="442" y="66" font-weight="600">Sample a batch</text><text x="442" y="84">128 windows × 4,096</text><text x="442" y="100">mixed 30/40/12/10/8</text>
+<line x1="390" y1="288" x2="420" y2="288" stroke="#ff4f00" marker-end="url(#ao)"/>
+<path d="M420 288 H415 V76 H428" fill="none" stroke="#ff4f00" marker-end="url(#ao)"/>
+<rect x="650" y="44" width="190" height="166" rx="8" fill="none" stroke="currentColor"/>
+<text x="662" y="66" font-weight="600">Transformer · 16 blocks</text>
+<text x="662" y="88">embed 32,832 × 512</text>
+<text x="662" y="108">RMSNorm → attention</text><text x="662" y="126">(8 heads, RoPE)</text>
+<text x="662" y="146">RMSNorm → SwiGLU MLP</text><text x="662" y="166">final norm → logits</text>
+<text x="662" y="186">softmax over 32,832</text>
+<line x1="610" y1="76" x2="648" y2="76" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="430" y="146" width="180" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="442" y="168" font-weight="600">Cross-entropy loss</text><text x="442" y="186">−log p(next token)</text><text x="442" y="202">starts at ≈ 10.4</text>
+<line x1="648" y1="178" x2="612" y2="178" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="430" y="250" width="180" height="76" rx="8" fill="none" stroke="currentColor"/>
+<text x="442" y="272" font-weight="600">Backprop</text><text x="442" y="290">gradients for all</text><text x="442" y="306">68.2M weights</text>
+<line x1="520" y1="210" x2="520" y2="248" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="650" y="250" width="190" height="76" rx="8" fill="none" stroke="currentColor"/>
+<text x="662" y="272" font-weight="600">AdamW update</text><text x="662" y="290">clip → step → zero grads</text><text x="662" y="306">LR warmup + cosine</text>
+<line x1="610" y1="288" x2="648" y2="288" stroke="currentColor" marker-end="url(#ar)"/>
+<path d="M745 250 V230 H745" fill="none"/>
+<path d="M840 288 H850 V128 H842" fill="none" stroke="#ff4f00" marker-end="url(#ao)"/>
+<text x="700" y="350" font-weight="600" fill="#ff4f00">× 7,629 steps</text>
+<rect x="430" y="356" width="180" height="56" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+<text x="442" y="378" font-weight="600">Eval every 250 steps</text><text x="442" y="396">val loss per domain</text>
+<text x="650" y="400" fill-opacity=".7">Chapters 5–10</text>
+</g>
+<!-- post column -->
+<g>
+<rect x="880" y="44" width="300" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="892" y="66" font-weight="600">Base model checkpoint</text><text x="892" y="84">continues text; does not chat yet</text><text x="892" y="100">runs/70m/ckpt.pt</text>
+<line x1="840" y1="128" x2="878" y2="90" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="880" y="146" width="300" height="64" rx="8" fill="none" stroke="currentColor"/>
+<text x="892" y="168" font-weight="600">SFT</text><text x="892" y="186">chat + tool-call examples, loss only</text><text x="892" y="202">on assistant tokens</text>
+<line x1="1030" y1="108" x2="1030" y2="144" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="880" y="250" width="300" height="76" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+<text x="892" y="272" font-weight="600">Preference / RL (optional)</text><text x="892" y="290">DPO pairs, or GRPO with checkable</text><text x="892" y="306">rewards (tests, exact answers)</text>
+<line x1="1030" y1="210" x2="1030" y2="248" stroke="currentColor" marker-end="url(#ar)"/>
+<rect x="880" y="356" width="300" height="56" rx="8" fill="var(--acc)" fill-opacity=".12" stroke="#ff4f00"/>
+<text x="892" y="378" font-weight="600">Generate</text><text x="892" y="396">prompt → tokens → logits → sample → repeat</text>
+<line x1="1030" y1="326" x2="1030" y2="354" stroke="currentColor" marker-end="url(#ar)"/>
+<text x="880" y="340" fill-opacity=".7">Chapters 11–13</text>
+</g>
+</g>
+</svg>
+</div>
+<figcaption>The whole journey. Stage 1 is finished and verified. Stage 2 runs on a rented A100. Stage 3 needs data we haven't collected yet.</figcaption>
+</figure>
+
+<div class="figs">
+<div class="hot"><b>68.2M</b><span>parameters (16.8M embedding)</span></div>
+<div class="hot"><b>4.0B</b><span>training tokens (≈ 59 per parameter)</span></div>
+<div><b>7,629</b><span>optimizer steps of 524,288 tokens</span></div>
+<div><b>32,832</b><span>vocabulary (32,768 BPE + 64 special)</span></div>
+<div><b>4,096</b><span>context length in tokens</span></div>
+<div><b>≈ 6–9 h</b><span>on one A100, about $13–20 (estimate, unmeasured)</span></div>
+</div>
+</div>
+</section>
+
+<nav class="toc" aria-label="Chapters"><div class="scroll">
+<a href="#data">2 Data</a><a href="#clean">3 Cleaning</a><a href="#tok">4 Tokenizer</a><a href="#bins">5 Batches</a><a href="#model">6 Transformer</a><a href="#loss">7 Softmax &amp; loss</a><a href="#learn">8 Learning</a><a href="#loop">9 Training run</a><a href="#eval">10 Evaluation</a><a href="#gen">11 Generation</a><a href="#sft">12 SFT</a><a href="#after">13 After SFT</a><a href="#new">14 What's new</a><a href="#hidden">15 Hidden steps</a><a href="#gloss">Glossary</a>
+</div></nav>
+
+<section class="band" id="data">
+<div class="wrap">
+<p class="kicker">Chapter 2</p>
+<h2>Every source starts as rows of text and metadata, and we keep only the text</h2>
+<div class="prose">
+<p>A pretraining dataset is a very long list of documents. On Hugging Face each document is a row in a Parquet file, which is a compressed, column-oriented table format. We never download whole datasets. <code>prep_data.py</code> streams them row by row with <code>load_dataset(..., streaming=True)</code>, reads one field (<code>text</code> or <code>content</code>) and throws the rest away. The metadata still matters, though, because it records how the upstream team filtered the data before we saw it.</p>
+</div>
+
+<h3>How a web page becomes a FineWeb row</h3>
+<figure>
+<div class="svgbox">
+<svg viewBox="0 0 1180 190" role="img" aria-label="Common Crawl archives are text-extracted, filtered by URL and language, filtered for quality, near-deduplicated with MinHash, and for FineWeb-Edu scored by an educational classifier.">
+<defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<g fill="none" stroke="currentColor"><rect x="10" y="30" width="150" height="110" rx="8"/><rect x="200" y="30" width="150" height="110" rx="8"/><rect x="390" y="30" width="150" height="110" rx="8"/><rect x="580" y="30" width="170" height="110" rx="8"/><rect x="790" y="30" width="170" height="110" rx="8"/><rect x="1000" y="30" width="170" height="110" rx="8" stroke="#ff4f00"/></g>
+<g stroke="currentColor"><line x1="160" y1="85" x2="198" y2="85" marker-end="url(#a2)"/><line x1="350" y1="85" x2="388" y2="85" marker-end="url(#a2)"/><line x1="540" y1="85" x2="578" y2="85" marker-end="url(#a2)"/><line x1="750" y1="85" x2="788" y2="85" marker-end="url(#a2)"/><line x1="960" y1="85" x2="998" y2="85" marker-end="url(#a2)"/></g>
+<text x="22" y="54" font-weight="600">Common Crawl</text><text x="22" y="74">monthly web crawls,</text><text x="22" y="92">billions of pages as</text><text x="22" y="110">WARC archives</text><text x="22" y="128">(raw HTTP + HTML)</text>
+<text x="212" y="54" font-weight="600">Text extraction</text><text x="212" y="74">trafilatura strips</text><text x="212" y="92">menus, scripts and</text><text x="212" y="110">markup, keeps the</text><text x="212" y="128">main text</text>
+<text x="402" y="54" font-weight="600">URL + language</text><text x="402" y="74">adult/spam URL</text><text x="402" y="92">blocklist; language</text><text x="402" y="110">ID gives a language</text><text x="402" y="128">and a confidence</text>
+<text x="592" y="54" font-weight="600">Quality heuristics</text><text x="592" y="74">Gopher, C4 and own</text><text x="592" y="92">rules: repeated lines,</text><text x="592" y="110">too few sentences,</text><text x="592" y="128">symbol ratio, "lorem"</text>
+<text x="802" y="54" font-weight="600">MinHash dedup</text><text x="802" y="74">near-copies within a</text><text x="802" y="92">crawl collapse to one</text><text x="802" y="110">document (see</text><text x="802" y="128">chapter 3)</text>
+<text x="1012" y="54" font-weight="600">Edu classifier</text><text x="1012" y="74">an LLM scored ~450K</text><text x="1012" y="92">pages 0–5; a small</text><text x="1012" y="110">classifier copies it;</text><text x="1012" y="128">keep score ≥ 3</text>
+<text x="10" y="176" fill-opacity=".7">FineWeb: steps 1–5. FineWeb-Edu adds step 6. FineWeb-2 repeats steps 1–5 per language (1,000+ languages). Primus-FineWeb runs a cybersecurity classifier over FineWeb instead of step 6.</text>
+</g></svg>
+</div>
+<figcaption>Upstream filtering is why we can get away with light cleaning. Each team spent far more compute deciding which pages to keep than we will spend training. The FineWeb details are from the FineWeb paper and dataset cards, recalled from memory, so check the cards for exact thresholds.</figcaption>
+</figure>
+
+<h3>What one raw row of each source looks like (first row of each stream, text cut short)</h3>
+<div class="grid2">
+<div><h4>FineWeb-Edu (English) · <span class="small">field we keep: text</span></h4>
+<pre><code>{"text": "The Independent Jane\nFor all the love, romance
+   and scandal in Jane Austen’s books, ...",
+ "id": "&lt;urn:uuid:0d8a309d-...&gt;",
+ "dump": "CC-MAIN-2013-20",
+ "url": "http://austenauthors.net/the-independent-jane",
+ "file_path": "s3://commoncrawl/crawl-data/CC-MAIN-2013-20/...warc.gz",
+ "language": "en", "language_score": 0.974,
+ "token_count": 845,
+ "score": 2.75, "int_score": 3}</code></pre>
+<p class="small"><code>score</code> 2.75 is the educational classifier's output, which rounds to <code>int_score</code> 3, the minimum to be kept. <code>dump</code> names the crawl the page came from (May 2013). <code>token_count</code> uses GPT-2's tokenizer, not ours.</p></div>
+<div><h4>FineWeb-2 hin_Deva (Hindi) · <span class="small">text</span></h4>
+<pre><code>{"text": "चीन में एक समय चोरों का बड़ा आतंक था. राज्य की
+   राजधानी में ची युंग नामक एक व्यक्ति था ...",
+ "url": "http://hindizen.com/2009/05/06/making-of-a-utopian-land/",
+ "date": "2013-05-22T12:07:04Z",
+ "language": "hin", "language_score": 0.987,
+ "language_script": "Deva",
+ "minhash_cluster_size": 33, ...}</code></pre>
+<p class="small"><code>minhash_cluster_size: 33</code> means 33 near-identical copies of this page existed in the crawl and FineWeb-2 kept one. That's why our exact dedup found <b>zero</b> duplicates in Hindi.</p></div>
+<div><h4>Primus-FineWeb (cyber, gated) · <span class="small">content</span></h4>
+<pre><code>{"source": "FineWeb-Cybersecurity-Filtered",
+ "url": "http://blogs.avg.com/business/signature-based-detection/",
+ "content": "Just as there are many variants and forms of
+   electronic malware and Internet-based threats ...",
+ "time": "2013-12-31 00:00:00"}</code></pre>
+<p class="small">These are FineWeb pages a classifier judged to be about security. It supplies 2,078M of our 2,201M cyber tokens. The classifier isn't perfect: about 29% of the pages we sampled have no security words, and we chose to keep them.</p></div>
+<div><h4>Primus-Seed (cyber, gated) · <span class="small">content</span></h4>
+<pre><code>{"time": "2023-11-29 00:00:00",
+ "source": "cloudone-api-documentation",
+ "url": "https://automation.trendmicro.com/cloudone/workload-security",
+ "content": "_____\n\ntitle: Trend Micro Workload Security
+   API v50.0.2484\nlanguage_tabs:\n- shell: Shell ..."}</code></pre>
+<p class="small">Curated vendor documentation, cyber Wikipedia and MITRE pages: 64M tokens.</p></div>
+<div><h4>UltraData-Code L2, split <code>py</code> · <span class="small">content</span></h4>
+<pre><code>{"uuid": "092b1562-...",
+ "repo_name": "gagaoqphs/dunno",
+ "relative_path": "SaitamaRobot/modules/helper_funcs/filters.py",
+ "content": "from SaitamaRobot import DEV_USERS, SUDO_USERS\n
+   from telegram import Message\n ...",
+ "category": "TOOL",
+ "algo_rel_score": 0.994, "quality_score": 4.88}</code></pre>
+<p class="small">One row is one source file. OpenBMB scored each file for "algorithmic relevance" and quality, and L2 is their filtered tier. We interleave the <code>py</code> and <code>js</code> splits 2:1.</p></div>
+<div><h4>UltraData-Math L2-preview · <span class="small">content</span></h4>
+<pre><code>{"content": "Initial value problem: stuck on detail, help
+   wanted!\nNovember 11th 2008, 08:22 AM #1\nNewbie\n\n
+   Joined\n    Nov 2007\nPosts\n    9\n ...",
+ "quality_label": 4}</code></pre>
+<p class="small">A maths forum thread. You can see the forum boilerplate ("Joined", "Posts") that our quality report flagged.</p></div>
+</div>
+
+<h4>Our own cyber corpus: <code>fetch_cyber_public.py</code></h4>
+<div class="prose">
+<p>The public part is built from machine-readable files in <code>data/raw/</code>, then each item is written out as prose so it reads like a document:</p>
+<ul>
+<li><code>attack.json</code> (55 MB): MITRE ATT&amp;CK as a STIX 2.1 bundle (JSON objects for techniques, groups, software and campaigns, with relationships between them).</li>
+<li><code>cwe.zip</code>, <code>capec.xml</code>: weakness and attack-pattern catalogues in XML. <code>kev.json</code>: CISA's Known Exploited Vulnerabilities list. <code>sigma.zip</code>: detection rules in YAML.</li>
+<li><code>nvd/</code>: 223 JSON pages from the NVD API, 2,000 CVEs per page.</li>
+</ul>
+<p>Before and after for one KEV record:</p>
+</div>
+<div class="grid2">
+<pre><code>{"cveID": "CVE-2026-136858",
+ "vendorProject": "JetBrains", "product": "TeamCity",
+ "vulnerabilityName": "JetBrains TeamCity Authorization
+    Bypass Through User-Controlled Key Vulnerability",
+ "dateAdded": "2026-12-10",
+ "shortDescription": "JetBrains TeamCity On-Premises
+    contains an authorization bypass ..."}</code></pre>
+<pre><code>{"text": "MITRE ATT&amp;CK campaign C0022: Operation Dream
+ Job\nAlso known as: Operation North Star, Operation
+ Interception\n\nOperation Dream Job was a cyber
+ espionage operation likely conducted by Lazarus Group
+ that targeted the defense, aerospace, ..."}</code></pre>
+</div>
+<p class="small">Left: a raw KEV record. Right: the first line of <code>cyber_public.jsonl</code>, one ATT&amp;CK campaign turned into a document. Every source becomes the same shape, <code>{"text": ...}</code>.</p>
+</div>
+</section>
+
+<section class="band" id="clean">
+<div class="wrap">
+<p class="kicker">Chapter 3</p>
+<h2>Cleaning drops short and duplicate documents; a hash decides train or validation</h2>
+<div class="grid2">
+<div>
+<h3>What <code>prep_data.py</code> does to every document, in order</h3>
+<ol class="steps">
+<li><div><b>Stream</b> the next row from the source (sources are read in the order listed in <code>config.SOURCES</code> until the token target is reached).</div></li>
+<li><div><b>Length filter</b>: skip it if it is shorter than 100 characters (dropped: 2,611 in cyber, 4,883 in code).</div></li>
+<li><div><b>Exact dedup</b>: compute <code>hash(text)</code>, a 64-bit number. If that number is already in the <code>seen</code> set, drop the document. Otherwise add it.</div></li>
+<li><div><b>Buffer</b> 1,000 documents, then <b>tokenize them in one batch</b> (the Rust tokenizer runs them in parallel across CPU cores).</div></li>
+<li><div><b>Append</b> token id 0, <code>&lt;|endoftext|&gt;</code>, so the model can see where one document ends and the next begins.</div></li>
+<li><div><b>Split</b>: <code>blake2b(text)</code> → 64-bit number → <code>h mod 1,000,000 &lt; 5,000</code> sends the document to <code>val.bin</code> (0.5%), everything else goes to <code>train.bin</code>.</div></li>
+<li><div><b>Write</b> the ids as raw 2-byte integers by appending them to the file. Files are written as <code>.tmp</code> and renamed when complete, so a crash can never leave a half-written file that looks finished.</div></li>
+<li><div><b>Stop</b> at the target (for example 2.2B tokens) and write <code>meta.json</code> with the counts.</div></li>
+</ol>
+</div>
+<div>
+<h3>Exact duplicates removed per domain</h3>
+<div class="bars" id="dupbars"></div>
+<p class="small">Math lost almost half its stream: 742,797 exact copies against 752,000 documents kept. Code lost 23%. FineWeb-2 Hindi was already near-deduplicated upstream, so it had none left.</p>
+<div class="note"><b>Why a hash and not the text?</b> Keeping 3.2 million documents in memory to compare against would need gigabytes. Keeping 3.2 million 64-bit numbers needs about 100–200 MB in a Python set. Two different texts giving the same 64-bit hash is possible but extremely unlikely: about n²/2⁶⁵ ≈ 3 in 10 million for our largest domain.</div>
+<div class="note"><b>Why hash the text for the split instead of taking every 200th document?</b> A hash is deterministic, so the same document always lands on the same side, even after a rebuild. It is also spread evenly over all sources and over time. Deduplication runs first, so an exact copy of a validation document can't also appear in training.</div>
+</div>
+</div>
+
+<h3>Exact versus near-duplicate detection</h3>
+<div class="prose">
+<p>Our dedup only catches byte-identical documents. A page reposted with a different date line, or with an extra space, gets a completely different hash and survives. Upstream datasets use <b>MinHash with locality-sensitive hashing (LSH)</b> to catch near-copies. It works like this:</p>
+<ol>
+<li><b>Shingles.</b> Turn each document into a set of overlapping 5-word sequences ("the attacker used a phishing", "attacker used a phishing email", ...).</li>
+<li><b>Jaccard similarity.</b> Two documents' similarity = |shared shingles| / |all shingles|. Comparing every pair directly is impossible: 10⁸ documents make about 10¹⁶ pairs.</li>
+<li><b>MinHash signature.</b> Apply k different hash functions to every shingle and keep the <i>minimum</i> value from each. The chance that two documents share the same minimum for one function equals their Jaccard similarity, so a 112-number signature stands in for the whole document.</li>
+<li><b>LSH bands.</b> Cut the signature into b bands of r numbers (FineWeb: 14 bands × 8). Documents that match exactly on <i>any</i> band become a candidate pair. The chance of that is 1 − (1 − sʳ)ᵇ, which is an S-shaped curve.</li>
+<li><b>Cluster</b> the candidate pairs and keep one document per cluster. That kept document is what <code>minhash_cluster_size</code> counts from.</li>
+</ol>
+</div>
+<div class="grid2">
+<div>
+<table class="stack"><thead><tr><th>True similarity s</th><th class="n">P(flagged), 14 bands × 8</th><th>Effect</th></tr></thead><tbody>
+<tr><td>0.50</td><td class="n">5%</td><td>mostly kept apart</td></tr>
+<tr><td>0.75</td><td class="n">77%</td><td>usually merged</td></tr>
+<tr><td>0.90</td><td class="n">99.96%</td><td>always merged</td></tr></tbody></table>
+<p class="small">Computed from 1 − (1 − s⁸)¹⁴.</p>
+</div>
+<div class="card"><h4>Other dedup and filtering you'll meet</h4>
+<ul><li><b>Substring dedup</b> with suffix arrays removes repeated paragraphs (cookie banners, licence headers) even inside otherwise unique pages.</li>
+<li><b>Semantic dedup</b> embeds documents and drops ones whose meaning is too close.</li>
+<li><b>Decontamination</b> removes training documents that share long n-grams (for example 13 words) with benchmark questions, so benchmark scores aren't inflated. We keep CTI-Bench and Primus-Reasoning out of pretraining for this reason.</li>
+<li><b>PII scrubbing</b> masks emails and IPs. FineWeb masks emails, but our cyber data keeps IPs on purpose because indicators of compromise are part of the domain.</li></ul></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="tok">
+<div class="wrap">
+<p class="kicker">Chapter 4</p>
+<h2>The tokenizer turns text into integers, and it is learned from data before the model exists</h2>
+<div class="prose">
+<p>A neural network can only multiply numbers. The tokenizer is a fixed, reversible mapping from text to a list of integers (<b>token ids</b>) and back. It is trained separately, once, before the model, and must never change afterwards: id 3808 means <code>Ġattacker</code> in every one of our 9.9 billion stored tokens. A new tokenizer would mean re-tokenizing all the data and retraining the model.</p>
+</div>
+
+<h3>Why not words, and why not characters?</h3>
+<div class="grid3">
+<div class="card"><h4>Words</h4><p>The vocabulary explodes: every CVE id, IP, variable name and Hindi inflection becomes its own entry. Unseen words become <code>&lt;unk&gt;</code> and their information is lost.</p></div>
+<div class="card"><h4>Characters or bytes</h4><p>No unknowns, but sequences become about 4× longer. Attention cost grows with length, and the model has to spend its capacity learning spelling.</p></div>
+<div class="card"><h4>Subwords (BPE)</h4><p>Frequent strings become one token (<code>Ġthe</code>, <code>Ġfirewall</code>). Rare strings split into pieces, falling back to single bytes, so nothing is ever unknown.</p></div>
+</div>
+
+<h3>Step 1 of encoding: text is bytes (UTF-8)</h3>
+<div class="grid2">
+<div class="prose">
+<p>Every character becomes 1–4 bytes. English letters are 1 byte. Devanagari letters are 3 bytes: <code>स</code> (U+0938) is <code>E0 A4 B8</code> and <code>ा</code> (U+093E) is <code>E0 A4 BE</code>. Our Hindi test sentence has 32 characters but 84 bytes. A byte-level tokenizer starts from the 256 possible byte values, so it can encode any text in any language, including binary junk.</p>
+<p>To make bytes printable, byte-level BPE maps each byte to a visible Unicode character. That's why you see <code>Ġ</code> for a space (byte 0x20), <code>Ċ</code> for a newline and <code>à¤</code> for the Devanagari lead bytes <code>E0 A4</code> inside the vocabulary. These are not mojibake; it is just a display trick.</p>
+</div>
+<div class="card">
+<h4>Our 32,768 learned entries are built like this</h4>
+<div class="bars">
+<div class="bar"><span>byte alphabet</span><i class="b" style="width:2%"></i><em>256</em></div>
+<div class="bar"><span>&lt;|endoftext|&gt;</span><i class="b" style="width:.5%"></i><em>1 (id 0)</em></div>
+<div class="bar"><span>learned merges</span><i style="width:99%"></i><em>32,511</em></div>
+<div class="bar"><span>chat/tool specials</span><i class="b" style="width:2%"></i><em>+64 → 32,832</em></div>
+</div>
+<p class="small">256 + 1 + 32,511 = 32,768. Then <code>add_special_tokens.py</code> appended 64 ids (32,768–32,831). About 26% of the vocabulary contains Devanagari.</p>
+</div>
+</div>
+
+<h3>Step 2: the pre-tokenizer cuts text into chunks that merges may never cross</h3>
+<pre><code>'s|'t|'re|'ve|'m|'ll|'d| ?[\p{L}\p{M}]+| ?\p{N}{1,3}| ?[^\s\p{L}\p{M}\p{N}]+|\s+(?!\S)|\s+</code></pre>
+<div class="prose">
+<p>The regex splits text into English contractions, runs of letters <b>plus combining marks</b> (so Hindi matras stay attached to their letters, which is the fix over GPT-2), numbers in groups of up to 3 digits, punctuation runs, and whitespace. A leading space stays attached to the following word. Real output from our tokenizer:</p>
+</div>
+<div class="toks"><span>The</span><span>Ġattacker</span><span>Ġused</span><span>ĠCVE</span><span>-</span><span>202</span><span>4</span><span>-</span><span>340</span><span>0</span><span>Ġto</span><span>Ġgain</span><span>ĠRCE</span><span>Ġon</span><span>Ġthe</span><span>Ġfirewall</span><span>.</span></div>
+<p class="small">The digits are chunked left to right in threes, so "2024" becomes "202"+"4". That stops the tokenizer from wasting vocabulary on thousands of specific years, ports and CVE numbers.</p>
+
+<h3>Step 3: BPE training learns merge rules by counting pairs</h3>
+<div class="prose">
+<p><b>Byte Pair Encoding</b> training is a greedy loop. (1) Split every chunk of the training text into single bytes. (2) Count how often each adjacent pair occurs, weighted by how often the chunk occurs. (3) Merge the most frequent pair everywhere into one new symbol and record the rule. (4) Repeat until the vocabulary is full. We trained on about 400M characters mixed cyber 25 / English 28 / Hindi 20 / code 17 / math 10, which took minutes. Try it on the classic toy corpus:</p>
+</div>
+<div class="demo" id="bpe">
+<div class="row"><button id="bpeNext">Next merge</button><button id="bpeRun" class="ghost">Run 10</button><button id="bpeReset" class="ghost">Reset</button><span class="small" id="bpeInfo"></span></div>
+<div id="bpeWords"></div>
+<p class="small" style="margin:10px 0 4px">Merge rules learned so far, in order:</p>
+<div class="toks" id="bpeRules"></div>
+</div>
+<div class="prose">
+<p>Our real merge list starts like this (ranks 1–8). The very first merge joins <code>à</code>+<code>¤</code>, the bytes <code>E0 A4</code> that begin most Devanagari characters. It's the most frequent pair in the corpus because every Hindi letter carries it:</p>
+</div>
+<div class="toks"><span>à + ¤</span><span>Ġ + à¤</span><span>à + ¥</span><span>Ġ + Ġ</span><span>à¤ + ¾</span><span>Ġ + t</span><span>ĠĠ + ĠĠ</span><span>Ġ + a</span><span>i + n</span><span>h + e</span><span>Ġt + he</span></div>
+<p class="small">Rank 1,000 is <code>Ġex + ec</code>. The last merges (rank ≈ 32,500) are rare whole words such as <code>Ġreported + ly</code>, <code>ĠAm + endment</code>, <code>Ġspread + s</code>. Spaces merging into runs (<code>ĠĠ + ĠĠ</code>) are what make code indentation cheap.</p>
+
+<h3>Step 4: encoding new text replays the merges by rank</h3>
+<div class="prose">
+<p>For each pre-token: convert it to bytes → visible characters, then repeatedly apply the <b>lowest-ranked</b> merge that is present until none applies, then look up each final piece's id. Decoding goes the other way: ids → strings → bytes → UTF-8 text. The tokenizer is lossless (our round-trip check passed on every domain). Real outputs:</p>
+</div>
+<div class="grid2">
+<div class="card"><h4>Cyber, 60 characters → 18 tokens</h4>
+<div class="toks"><span>The</span><span>Ġattacker</span><span>Ġused</span><span>ĠCVE</span><span>-</span><span>202</span><span>4</span><span>-</span><span>340</span><span>0</span><span>Ġto</span><span>Ġgain</span><span>ĠR</span><span>CE</span><span>Ġon</span><span>Ġthe</span><span>Ġfirewall</span><span>.</span></div>
+<p class="ids">695 3808 977 2670 13 3907 20 13 32426 16 313 3123 492 5644 418 277 8647 14</p>
+<p class="small">"RCE" wasn't frequent enough to earn its own token, so it becomes <code>ĠR</code> + <code>CE</code>.</p></div>
+<div class="card"><h4>Hindi, 32 characters / 84 bytes → 9 tokens</h4>
+<div class="toks"><span>साइ</span><span>बर</span><span> हमले</span><span> में</span><span> डेटा</span><span> चोरी</span><span> हो</span><span> गया</span><span>।</span></div>
+<p class="ids">31845 1834 10234 388 13322 14153 517 967 367</p>
+<p class="small">Shown decoded. "साइबर हमले में डेटा चोरी हो गया।" GPT-2's tokenizer needs about 7.4 tokens per Hindi word, against about 1.4 for ours.</p></div>
+<div class="card"><h4>Python, 51 characters → 16 tokens</h4>
+<div class="toks"><span>def</span><span>Ġis</span><span>_</span><span>admin</span><span>(</span><span>user</span><span>):</span><span>ĊĠĠĠ</span><span>Ġreturn</span><span>Ġuser</span><span>.</span><span>role</span><span>Ġ==</span><span>Ġ"</span><span>admin</span><span>"</span></div>
+<p class="small">Newline plus 3 spaces is one token (<code>ĊĠĠĠ</code>), and the 4th space rides on <code>Ġreturn</code>.</p></div>
+<div class="card"><h4>LaTeX, 46 characters → 21 tokens</h4>
+<div class="toks"><span>The</span><span>Ġintegral</span><span>Ġ$\</span><span>int</span><span>_</span><span>0</span><span>^</span><span>1</span><span>Ġx</span><span>^</span><span>2</span><span>\,</span><span>dx</span><span>Ġ=</span><span>Ġ\</span><span>frac</span><span>{</span><span>1</span><span>}{</span><span>3</span><span>}$.</span></div>
+<p class="small">Maths is the densest domain: about 2 characters per token, against about 3.4 for English prose.</p></div>
+</div>
+
+<h3>Tokens per word on our own samples (lower is better)</h3>
+<div class="grid2">
+<div class="bars">
+<div class="bar"><span>Hindi</span><i style="width:18.8%"></i><em>1.39 vs 7.41</em></div>
+<div class="bar"><span>English</span><i style="width:19.4%"></i><em>1.44 vs 1.34</em></div>
+<div class="bar"><span>Math</span><i style="width:24.2%"></i><em>1.79 vs 2.06</em></div>
+<div class="bar"><span>Cyber</span><i style="width:26.6%"></i><em>1.97 vs 2.38</em></div>
+<div class="bar"><span>Code</span><i style="width:41.4%"></i><em>3.07 vs 4.79</em></div>
+</div>
+<p class="small">Bars: ours. The second number is GPT-2's tokenizer on the same text. English is the only domain where we lose (by 7%), because a quarter of our 32K vocabulary went to Devanagari. Fewer tokens per word means more text fits in the 4,096 window and less compute per document.</p>
+</div>
+
+<h3>Special tokens</h3>
+<div class="grid2">
+<table class="stack"><thead><tr><th>Id</th><th>Token</th><th>Used for</th></tr></thead><tbody>
+<tr><td>0</td><td><code>&lt;|endoftext|&gt;</code></td><td>document boundary in pretraining</td></tr>
+<tr><td>32768–32770</td><td><code>&lt;|system|&gt;</code> <code>&lt;|user|&gt;</code> <code>&lt;|assistant|&gt;</code></td><td>chat roles (SFT)</td></tr>
+<tr><td>32771–32773</td><td><code>&lt;|tools|&gt;</code> <code>&lt;|tool_call|&gt;</code> <code>&lt;|tool_result|&gt;</code></td><td>function calling (SFT)</td></tr>
+<tr><td>32774</td><td><code>&lt;|end|&gt;</code></td><td>end of one turn: generation stops here</td></tr>
+<tr><td>32775–32831</td><td><code>&lt;|reserved_0..56|&gt;</code></td><td>spare, so the model never needs resizing</td></tr></tbody></table>
+<div class="prose"><p>A special token is matched as a whole string <i>before</i> pre-tokenization, so it always becomes exactly one id and can never be produced by ordinary text. The chat ids never appear in pretraining data, so their embedding rows stay at their random initial values until SFT teaches them. <code>decode()</code> hides special tokens by default; pass <code>skip_special_tokens=False</code> to see them.</p>
+<h4>Where the tokenizer is used</h4>
+<ul><li><code>prep_data.py</code>: once, offline, for all 9.9B tokens.</li>
+<li><code>train.py</code>: <b>never</b>. Training reads ids straight from the <code>.bin</code> files. The model has no idea the tokenizer exists.</li>
+<li><code>sample.py</code> and any chat app: encode the prompt, decode every generated id.</li>
+<li>SFT: render conversations into the chat template, then encode.</li></ul></div>
+</div>
+<div class="note"><b>Vocabulary size is a trade-off.</b> At 32,832 × 512 the embedding table is 16.8M of our 68.2M parameters (25%). A 65K vocabulary would compress text about 10% better but make the table about 40% of the model, and rare tokens would be seen too seldom to learn well. Large models use 100K–260K because for them the table is a small share.</div>
+</div>
+</section>
+
+<section class="band" id="bins">
+<div class="wrap">
+<p class="kicker">Chapter 5</p>
+<h2>Training reads shuffled 4,096-token windows from flat files, and every position is a training example</h2>
+<div class="grid2">
+<div class="prose">
+<h3>The .bin file is just numbers</h3>
+<p><code>data_v2/cyber/train.bin</code> is 4,401,163,418 bytes: 2,200,581,709 token ids stored as unsigned 16-bit integers (<code>uint16</code>, range 0–65,535, which fits our vocabulary of 32,832). There's no header and no document index. These are its first 40 numbers:</p>
+<p class="ids">10485 9790 6 7208 5816 371 6651 18 26 19054 477 1890 16696 199 12876 2324 438 26 19054 5681 16667 12 19054 5534 2983 199 199 23861 477 1890 16696 689 264 5093 29316 4664 3874 10057 516 563</p>
+<p>Decoded, they read: <i>"MITRE ATT&amp;CK campaign C0022: Operation Dream Job⏎Also known as: Operation North Star, Operation Interception⏎⏎Operation Dream Job was a cyber espionage operation likely conducted by L…"</i>. Id 199 is a newline.</p>
+<p><code>train.py</code> opens each file with <code>np.memmap</code>. The operating system maps the file into memory and loads only the 4 KB pages we actually touch, so 19 GB of data never has to fit in RAM.</p>
+</div>
+<div>
+<h3>Turning a window into inputs and targets</h3>
+<figure><div class="svgbox">
+<svg viewBox="0 0 560 200" role="img" aria-label="Input x is tokens 0 to T minus 1; target y is the same window shifted one position left, so each position's target is the next token.">
+<g font-family="Geist Mono, monospace" font-size="12.5" fill="currentColor">
+<text x="0" y="30" font-family="Geist, sans-serif" font-weight="600">x (input)</text>
+<text x="0" y="110" font-family="Geist, sans-serif" font-weight="600">y (target)</text>
+<g fill="none" stroke="currentColor">
+<rect x="90" y="12" width="70" height="28" rx="4"/><rect x="165" y="12" width="70" height="28" rx="4"/><rect x="240" y="12" width="70" height="28" rx="4"/><rect x="315" y="12" width="70" height="28" rx="4"/><rect x="390" y="12" width="70" height="28" rx="4"/><rect x="465" y="12" width="70" height="28" rx="4" stroke-dasharray="3 3"/>
+<rect x="90" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="165" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="240" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="315" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="390" y="92" width="70" height="28" rx="4" stroke="#ff4f00"/><rect x="465" y="92" width="70" height="28" rx="4" stroke="#ff4f00" stroke-dasharray="3 3"/></g>
+<text x="98" y="31">MITRE</text><text x="172" y="31">ĠATT</text><text x="248" y="31">&amp;</text><text x="322" y="31">CK</text><text x="398" y="31">Ġcamp</text><text x="480" y="31">…</text>
+<text x="98" y="111">ĠATT</text><text x="172" y="111">&amp;</text><text x="248" y="111">CK</text><text x="322" y="111">Ġcamp</text><text x="398" y="111">aign</text><text x="480" y="111">…</text>
+<g stroke="currentColor" stroke-opacity=".5"><line x1="125" y1="42" x2="125" y2="90"/><line x1="200" y1="42" x2="200" y2="90"/><line x1="275" y1="42" x2="275" y2="90"/><line x1="350" y1="42" x2="350" y2="90"/><line x1="425" y1="42" x2="425" y2="90"/></g>
+<text x="90" y="150" font-family="Geist, sans-serif">position 0 sees "MITRE" and must predict "ĠATT";</text>
+<text x="90" y="170" font-family="Geist, sans-serif">position 3 sees "MITRE ATT&amp;CK" and must predict "Ġcamp".</text>
+<text x="90" y="190" font-family="Geist, sans-serif" fill-opacity=".7">One window of 4,096 = 4,096 predictions, all computed at once.</text>
+</g></svg></div>
+<figcaption><code>x = arr[i : i+4096]</code>, <code>y = arr[i+1 : i+4097]</code>. Feeding the true previous tokens instead of the model's own guesses is called <b>teacher forcing</b>. Because of the causal mask (chapter 6), position 3 can't peek at position 4, so all 4,096 predictions train in a single pass.</figcaption></figure>
+</div>
+</div>
+
+<h3>From windows to one optimizer step</h3>
+<div class="grid2">
+<ol class="steps">
+<li><div>Pick how many of the 16 sequences come from each domain: <code>np.random.multinomial(16, [0.30, 0.40, 0.12, 0.10, 0.08])</code>, for example cyber 5, English 6, Hindi 2, code 2, math 1.</div></li>
+<li><div>For each sequence take the next window from a shuffled list of non-overlapping windows in that domain's file. A window doesn't have to start at a document boundary.</div></li>
+<li><div>Stack the windows into a <b>micro-batch</b> of shape (16, 4,096) and run forward and backward. Gradients <b>add up</b> in each weight's <code>.grad</code>.</div></li>
+<li><div>Repeat 8 times. This is <b>gradient accumulation</b>: 8 × 16 × 4,096 = <b>524,288 tokens per step</b> without needing the memory for 128 sequences at once.</div></li>
+<li><div>Only then clip, update the weights and zero the gradients: one <b>step</b>. 4,000,000,000 ÷ 524,288 = <b>7,629 steps</b>.</div></li>
+</ol>
+<div>
+<h4>What 4B tokens takes from each pool</h4>
+<div class="bars">
+<div class="bar"><span>English</span><i style="width:45.7%"></i><em>1.60B · 0.46×</em></div>
+<div class="bar"><span>Cyber</span><i style="width:54.5%"></i><em>1.20B · 0.55×</em></div>
+<div class="bar"><span>Hindi</span><i style="width:40%"></i><em>0.48B · 0.40×</em></div>
+<div class="bar"><span>Code</span><i style="width:26.7%"></i><em>0.40B · 0.27×</em></div>
+<div class="bar"><span>Math</span><i style="width:21.3%"></i><em>0.32B · 0.21×</em></div>
+</div>
+<p class="small">Bar = share of the pool used. One <b>epoch</b> means one full pass over a dataset, and we do less than one everywhere. In LLM pretraining you count tokens, not epochs.</p>
+</div>
+</div>
+
+<div class="grid2">
+<div class="note"><b>Hidden detail 1: why not just pick random positions?</b> Picking each start at random would repeat some text and never read other text: at 0.545 passes of the cyber pool, about 23% of the tokens read would be repeats. <code>train.py</code> instead shuffles non-overlapping windows, so no token repeats until the whole file has been used. Each pass starts at a new random offset, and the position is one number saved in the checkpoint.</div>
+<div class="note"><b>Hidden detail 2: attention crosses document boundaries.</b> A window often holds the end of one document, <code>&lt;|endoftext|&gt;</code>, then the start of an unrelated one. We use plain causal attention, so the new document can attend to the old one. The model learns that text after <code>&lt;|endoftext|&gt;</code> is unrelated (GPT-2 and GPT-3 trained this way). The alternative, <b>document masking</b>, blocks attention across the boundary. Llama 3 used it for long contexts.</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="model">
+<div class="wrap">
+<p class="kicker">Chapter 6</p>
+<h2>The transformer turns 4,096 ids into 4,096 probability distributions over the next token</h2>
+<div class="prose">
+<p>Our model (<code>model.py</code>, 109 lines) is the Llama recipe: pre-norm RMSNorm, rotary position embeddings, causal multi-head attention, SwiGLU feed-forward and tied input/output embeddings. Follow one micro-batch through it with its real shapes: B = 16 sequences, T = 4,096 positions, d = 512.</p>
+</div>
+<figure><div class="svgbox">
+<svg viewBox="0 0 1180 330" role="img" aria-label="Token ids go through the embedding table, then 16 identical blocks each with RMSNorm, attention and a residual add, then RMSNorm, SwiGLU MLP and a residual add; a final norm and the tied output matrix give logits over 32,832 tokens.">
+<defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="120" width="110" height="70" rx="8" fill="none" stroke="currentColor"/><text x="22" y="145" font-weight="600">token ids</text><text x="22" y="165" font-family="Geist Mono" font-size="12">(16, 4096)</text><text x="22" y="181" font-size="12" fill-opacity=".7">int64</text>
+<line x1="120" y1="155" x2="150" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="152" y="120" width="130" height="70" rx="8" fill="none" stroke="#ff4f00"/><text x="164" y="145" font-weight="600">Embedding E</text><text x="164" y="165" font-family="Geist Mono" font-size="12">32832 × 512</text><text x="164" y="181" font-size="12" fill-opacity=".7">pick one row per id</text>
+<line x1="282" y1="155" x2="318" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="320" y="20" width="560" height="290" rx="10" fill="none" stroke="currentColor" stroke-dasharray="6 4"/>
+<text x="334" y="42" font-weight="600">Block (× 16, same shape, separate weights)</text>
+<line x1="320" y1="155" x2="880" y2="155" stroke="currentColor" stroke-width="2.5" stroke-opacity=".35"/>
+<text x="334" y="300" font-size="12" fill-opacity=".7">residual stream x: (16, 4096, 512), flows straight through, each sublayer adds to it</text>
+<rect x="350" y="60" width="90" height="44" rx="6" fill="none" stroke="currentColor"/><text x="360" y="87">RMSNorm</text>
+<rect x="460" y="60" width="160" height="44" rx="6" fill="none" stroke="currentColor"/><text x="470" y="80" font-weight="600">Attention</text><text x="470" y="96" font-size="12">8 heads × 64, RoPE, causal</text>
+<path d="M395 155 V104" stroke="currentColor" marker-end="url(#a3)" fill="none"/><line x1="440" y1="82" x2="458" y2="82" stroke="currentColor" marker-end="url(#a3)"/>
+<path d="M620 82 H640 V146" stroke="currentColor" fill="none" marker-end="url(#a3)"/><circle cx="640" cy="155" r="9" fill="var(--panel)" stroke="currentColor"/><text x="635" y="160">+</text>
+<rect x="660" y="206" width="90" height="44" rx="6" fill="none" stroke="currentColor"/><text x="670" y="233">RMSNorm</text>
+<rect x="660" y="60" width="200" height="44" rx="6" fill="none" stroke="currentColor"/><text x="670" y="80" font-weight="600">SwiGLU MLP</text><text x="670" y="96" font-size="12">512 → 1408 → 512</text>
+<path d="M700 164 V204" stroke="currentColor" fill="none" marker-end="url(#a3)"/>
+<path d="M750 228 H800 V106" stroke="currentColor" fill="none" marker-end="url(#a3)"/>
+<path d="M860 82 H870 V146" stroke="currentColor" fill="none" marker-end="url(#a3)"/><circle cx="866" cy="155" r="9" fill="var(--panel)" stroke="currentColor"/><text x="861" y="160">+</text>
+<line x1="880" y1="155" x2="910" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="912" y="120" width="100" height="70" rx="8" fill="none" stroke="currentColor"/><text x="924" y="145" font-weight="600">final</text><text x="924" y="163">RMSNorm</text>
+<line x1="1012" y1="155" x2="1040" y2="155" stroke="currentColor" marker-end="url(#a3)"/>
+<rect x="1042" y="110" width="130" height="90" rx="8" fill="none" stroke="#ff4f00"/><text x="1054" y="135" font-weight="600">× Eᵀ (tied)</text><text x="1054" y="155">logits</text><text x="1054" y="173" font-family="Geist Mono" font-size="12">(16,4096,32832)</text><text x="1054" y="190" font-size="12" fill-opacity=".7">one score per token</text>
+<path d="M217 190 V316 H1107 V202" fill="none" stroke="#ff4f00" stroke-dasharray="4 4"/><text x="560" y="326" font-size="12" fill="#ff4f00">same matrix E used at both ends (weight tying saves 16.8M parameters)</text>
+</g></svg></div>
+<figcaption>One forward pass. Every block reads a normalised copy of the residual stream and writes its result back by addition. That addition gives gradients a direct path from the loss to the first layer.</figcaption></figure>
+
+<h3>Each piece, with the maths</h3>
+<div class="grid2">
+<div class="card"><h4>1 · Embedding lookup</h4>
+<p>Each id selects its row of <code>E</code>: a list of 512 numbers that starts random (normal, std 0.02) and is learned. This is mathematically the same as a one-hot vector times <code>E</code>, but much cheaper. Shape (16, 4096) → (16, 4096, 512).</p></div>
+<div class="card"><h4>2 · RMSNorm</h4>
+<div class="formula">y = x / sqrt(mean(x²) + 1e-5) · w</div>
+<p>This rescales every 512-vector to unit root-mean-square, then multiplies by a learned per-channel gain <code>w</code> (starting at 1). It keeps activations in a stable range as 16 blocks stack. It's computed in fp32 for accuracy. Unlike LayerNorm it doesn't subtract the mean, which is cheaper and works as well.</p></div>
+<div class="card"><h4>3 · Q, K, V projections</h4>
+<p>One matrix (512 → 1,536) makes three 512-vectors per position: <b>query</b> (what am I looking for), <b>key</b> (what do I contain), <b>value</b> (what I pass on). Each is split into 8 heads of 64 dimensions: shape (16, 8, 4096, 64). Each head can learn a different relation, such as "previous token", "matching bracket", or "the CVE id mentioned earlier".</p></div>
+<div class="card"><h4>4 · RoPE (rotary position)</h4>
+<p>Attention by itself doesn't know token order. RoPE rotates each pair of numbers (q₂ᵢ, q₂ᵢ₊₁) in q and k by an angle of position × θᵢ, with θᵢ = 10000^(−2i/64) for i = 0…31. Because of the rotation, the dot product q·k depends only on the <i>distance</i> between two positions. The 32 frequencies have wavelengths from about 6 tokens to about 47,000 tokens, so short and long distances are both visible. There are no learned parameters.</p></div>
+<div class="card"><h4>5 · Scaled dot-product attention</h4>
+<div class="formula">scores = q·kᵀ / √64
+scores[i, j] = −∞  where j &gt; i   (causal mask)
+weights = softmax(scores) over j
+out = weights · v</div>
+<p>Each position gets a weighted average of the values of all earlier positions. Dividing by √64 = 8 keeps scores from growing with dimension and saturating the softmax.</p></div>
+<div class="card"><h4>6 · Flash attention (the hidden memory trick)</h4>
+<p>The score matrix per layer is 16 × 8 × 4096 × 4096 = 2.1 billion numbers, about 8.6 GB in fp32 for one layer. <code>F.scaled_dot_product_attention</code> dispatches to a fused kernel (FlashAttention) that computes it in tiles held in on-chip memory, using an "online" softmax, and never stores the full matrix. That's why 4,096 context is affordable at all.</p></div>
+<div class="card"><h4>7 · Output projection + residual</h4>
+<p>The 8 heads' 64-dimension outputs are concatenated back to 512 and mixed by a 512 × 512 matrix, then <b>added</b> to the stream: <code>x = x + attn(norm(x))</code>. This matrix starts smaller (std 0.02/√32 ≈ 0.0035) so that the 32 residual additions don't make the stream blow up at initialisation.</p></div>
+<div class="card"><h4>8 · SwiGLU MLP</h4>
+<div class="formula">mlp(h) = W_down( SiLU(W_gate·h) ⊙ (W_up·h) )
+SiLU(z) = z · sigmoid(z)</div>
+<p>This is where most of the "knowledge" is thought to be stored: 2.16M of each block's 3.21M parameters. It works per position, with no mixing across tokens. The gate decides, per channel, how much of the <code>up</code> signal passes. Hidden size 1,408 ≈ 2.75 × 512.</p></div>
+<div class="card"><h4>9 · Why non-linearities matter</h4>
+<p>Without SiLU and softmax, 16 blocks of matrix multiplications would collapse into one big linear map and could only learn linear patterns. Other common choices: ReLU (max(0, z)), GELU (GPT-2 and BERT), SiLU/Swish (Llama, ours). Softmax inside attention is the other non-linearity.</p></div>
+<div class="card"><h4>10 · Final norm and tied head</h4>
+<p>After block 16: RMSNorm, then multiply by <b>Eᵀ</b>, the transpose of the embedding table. Each of the 32,832 tokens gets a score (a <b>logit</b>) = dot product of the final hidden vector with that token's embedding row. Shape (16, 4096, 32832): 2.15 billion logits per micro-batch.</p></div>
+</div>
+
+<h3>Where the 68,207,104 parameters live</h3>
+<div class="grid2">
+<table><thead><tr><th>Tensor</th><th>Shape</th><th class="n">Count</th></tr></thead><tbody>
+<tr><td>emb (= head)</td><td>32832 × 512</td><td class="n">16,809,984</td></tr>
+<tr><td>attn.qkv × 16</td><td>1536 × 512</td><td class="n">12,582,912</td></tr>
+<tr><td>attn.proj × 16</td><td>512 × 512</td><td class="n">4,194,304</td></tr>
+<tr><td>mlp.gate, up, down × 16</td><td>3 × 1408 × 512</td><td class="n">34,603,008</td></tr>
+<tr><td>norm gains (33 × 512)</td><td>512</td><td class="n">16,896</td></tr>
+<tr><td><b>Total</b></td><td></td><td class="n"><b>68,207,104</b></td></tr></tbody></table>
+<div>
+<div class="bars">
+<div class="bar"><span>MLP</span><i style="width:50.7%"></i><em>50.7%</em></div>
+<div class="bar"><span>Embedding</span><i class="b" style="width:24.6%"></i><em>24.6%</em></div>
+<div class="bar"><span>Attention</span><i style="width:24.6%"></i><em>24.6%</em></div>
+<div class="bar"><span>Norms</span><i style="width:.5%"></i><em>0.02%</em></div>
+</div>
+<p class="small">Counted from the real model definition on PyTorch's "meta" device (shapes only, no weights, no compute). Biases are disabled everywhere, which is standard in modern LLMs.</p>
+<div class="note"><b>Compute per token</b> ≈ 6 × 68.2M ≈ 0.41 GFLOP for the matrix multiplications (2 forward + 4 backward per weight), plus about 0.2–0.4 GFLOP for attention at 4,096 context. In total about 0.6–0.8 GFLOP per token, or about 3 × 10¹⁸ operations for 4B tokens.</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="loss">
+<div class="wrap">
+<p class="kicker">Chapter 7</p>
+<h2>Softmax turns scores into probabilities; cross-entropy measures how surprised the model was</h2>
+<div class="grid2">
+<div class="prose">
+<h3>Softmax</h3>
+<div class="formula">p_i = exp(z_i / τ) / Σ_j exp(z_j / τ)</div>
+<p>Exponentiating makes every score positive and amplifies differences. Dividing by the sum makes the 32,832 probabilities add up to 1. τ (temperature) is 1 during training and is a knob only at generation time. In practice the maximum logit is subtracted first so <code>exp</code> can't overflow, which doesn't change the result.</p>
+<h3>Cross-entropy loss</h3>
+<div class="formula">loss = − log p(correct next token)
+      averaged over all 524,288 positions in a step</div>
+<p>If the model gives the true token probability 1, the loss is 0. If it gives 0.01, the loss is 4.6. It never rewards being right by luck with low confidence. PyTorch's <code>F.cross_entropy</code> fuses log-softmax and the lookup, which is numerically safer than computing <code>log(softmax(z))</code> in two steps. We cast logits to fp32 for this.</p>
+<h3>Numbers to expect</h3>
+<ul>
+<li><b>Step 0:</b> random weights give near-uniform probabilities, so loss ≈ ln(32,832) = <b>10.40</b>. If the first logged loss is far from 10.4, something is wrong.</li>
+<li><b>Perplexity</b> = e^loss: "as uncertain as choosing among N tokens". At 10.4 that's 32,832. At loss 3.0 it's about 20.</li>
+<li>The loss falls fast in the first few hundred steps (the model learns frequent tokens, then common word pairs), then slowly for the rest of the run.</li>
+<li>Per-domain losses aren't comparable with each other: a math token holds about 2 characters, an English token about 3.4. Compare <b>bits per byte</b> = loss ÷ ln 2 ÷ (bytes per token). For example, a loss of 3.0 on English at 3.4 bytes/token is 1.27 bits per byte.</li>
+</ul>
+</div>
+<div class="demo" id="smx">
+<h4 style="margin-top:0">Try it: next token after "The attacker exploited a"</h4>
+<label for="temp" class="small">Temperature τ = <b id="tv">1.0</b></label>
+<input type="range" id="temp" min="0.1" max="2" step="0.05" value="1">
+<div class="bars" id="smxBars"></div>
+<p class="small" id="smxLoss"></p>
+<p class="small">The logits are made up to show the mechanism, not taken from our model. Low τ sharpens the distribution towards the top token. High τ flattens it, which makes "banana" plausible.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="learn">
+<div class="wrap">
+<p class="kicker">Chapter 8</p>
+<h2>Backpropagation finds which way to nudge each weight; AdamW decides how far</h2>
+<div class="grid2">
+<div class="prose">
+<h3>The idea on one weight</h3>
+<p>Model: <code>y = w·x</code>. Loss: <code>(y − t)²</code>. Take x = 2, target t = 3, current w = 0.5.</p>
+<ol>
+<li><b>Forward:</b> y = 1.0, loss = (1 − 3)² = 4.0.</li>
+<li><b>Backward (chain rule):</b> dL/dy = 2(y − t) = −4. dy/dw = x = 2. So dL/dw = −4 × 2 = <b>−8</b>. Negative means increasing w lowers the loss.</li>
+<li><b>Update:</b> w ← w − lr × gradient = 0.5 − 0.01 × (−8) = <b>0.58</b>. Now y = 1.16 and the loss is 3.39, smaller.</li>
+</ol>
+<p>Training a transformer is exactly this, done for 68.2 million weights at once. <b>Autograd</b> does the bookkeeping. During the forward pass PyTorch records every operation in a graph and keeps the intermediate tensors (<b>activations</b>) that the derivatives need. <code>loss.backward()</code> then walks the graph in reverse, multiplying local derivatives, and leaves a <code>.grad</code> tensor next to every parameter. The stored activations are why training uses far more memory than inference.</p>
+<h3>The gradient of cross-entropy is beautifully simple</h3>
+<div class="formula">∂loss / ∂logit_i = p_i − 1[i is the correct token]</div>
+<p>If the model gave <i>vulnerability</i> 0.70, <i>flaw</i> 0.20 and <i>bug</i> 0.10, and the truth is <i>vulnerability</i>, the logit gradients are −0.30, +0.20, +0.10. The update raises the right answer and lowers each wrong answer in proportion to how much probability it wrongly took. That error signal then flows back through all 16 blocks.</p>
+</div>
+<div>
+<h3>What happens in one optimizer step</h3>
+<ol class="steps">
+<li><div><b>Gradient clipping.</b> Compute the global norm ‖g‖ over all 68.2M gradients. If it's above 1.0, scale every gradient by 1/‖g‖. One bad batch can't throw the model far.</div></li>
+<li><div><b>AdamW update</b> for each weight (t = step number):
+<div class="formula">m = 0.9·m + 0.1·g          (momentum: average gradient)
+v = 0.95·v + 0.05·g²       (average squared gradient)
+m̂ = m/(1−0.9ᵗ),  v̂ = v/(1−0.95ᵗ)   (bias correction)
+w = w − lr·( m̂ / (√v̂ + 1e-8)  +  0.1·w )</div>
+Dividing by √v̂ gives every weight its own step size: rarely-updated weights (rare token embeddings) still move, and noisy ones move cautiously.</div></li>
+<li><div><b>Weight decay</b> (the 0.1·w term) pulls 2-D weight matrices gently towards zero, which regularises. It's off for norm gains, which should stay near 1. "Decoupled" (the W in AdamW) means it isn't mixed into the m and v averages.</div></li>
+<li><div><b>Zero the gradients</b> (<code>set_to_none=True</code>), ready for the next 8 micro-batches.</div></li>
+</ol>
+</div>
+</div>
+
+<h3>Learning rate schedule: 152 warmup steps, then cosine decay from 1e-3 to 1e-4</h3>
+<figure><div class="svgbox" style="padding:10px"><svg id="lrsvg" role="img" aria-label="Learning rate rises linearly to 0.001 over 152 steps, then follows a cosine curve down to 0.0001 at step 7,629." style="min-width:0;height:240px"></svg></div>
+<figcaption>Drawn from the same formula as <code>lr_at()</code> in <code>train.py</code>. <b>Warmup:</b> at step 0 Adam's averages are empty and noisy, so big steps could wreck the random initial weights. <b>Decay:</b> a high LR explores fast but bounces around, and lowering it lets the weights settle, which is why the loss often drops noticeably near the end. 1e-3 is a starting guess for a model this size; a learning-rate sweep is a worthwhile first experiment.</figcaption></figure>
+
+<h3>Precision and memory on the GPU</h3>
+<div class="grid2">
+<div class="prose">
+<p><b>Mixed precision.</b> Master weights, gradients and Adam states stay in fp32. Inside <code>torch.autocast(bfloat16)</code> the matrix multiplications run in <b>bf16</b>: 16 bits, with the same 8-bit exponent (range) as fp32 but only 7 bits of mantissa (precision). That's about 2× faster and uses half the activation memory. bf16 needs no loss scaling, unlike fp16. Norms and the loss are computed in fp32. <code>allow_tf32</code> lets the remaining fp32 matrix multiplications use TensorFloat-32 on the A100.</p>
+<p><b>torch.compile</b> traces the model into a graph and fuses small operations (the norm maths, SiLU × up) into single GPU kernels, so fewer round trips to GPU memory. The first steps are slow while it compiles, about a minute.</p>
+</div>
+<div>
+<table><thead><tr><th>Memory item</th><th class="n">Size</th></tr></thead><tbody>
+<tr><td>Weights, fp32</td><td class="n">0.27 GB</td></tr>
+<tr><td>Gradients, fp32</td><td class="n">0.27 GB</td></tr>
+<tr><td>AdamW m + v</td><td class="n">0.55 GB</td></tr>
+<tr><td>Logits (16 × 4096 × 32832), bf16 + fp32 copy for the loss</td><td class="n">≈ 13 GB</td></tr>
+<tr><td>Saved activations, 16 blocks</td><td class="n">≈ 20–30 GB</td></tr></tbody></table>
+<p class="small">These are rough estimates for micro-batch 16. The model itself is tiny; activations and logits fill the GPU. If you run out of memory, lower <code>--micro-bs</code> to 8: accumulation becomes 16 and the maths stays the same. The checkpoint (weights + Adam state) is about 0.8 GB.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="loop">
+<div class="wrap">
+<p class="kicker">Chapter 9</p>
+<h2>The run is 7,629 repetitions of one loop, with evaluation and checkpoints on a timer</h2>
+<figure><div class="svgbox">
+<svg viewBox="0 0 1180 180" role="img" aria-label="One step: set learning rate, eight micro-batches of sample, forward and backward, then clip, AdamW step, zero gradients, and periodic logging, evaluation and checkpointing.">
+<defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="40" width="100" height="60" rx="6" fill="none" stroke="currentColor"/><text x="20" y="65" font-weight="600">set LR</text><text x="20" y="84" font-size="12">lr_at(step)</text>
+<line x1="110" y1="70" x2="138" y2="70" stroke="currentColor" marker-end="url(#a4)"/>
+<rect x="140" y="20" width="520" height="100" rx="8" fill="none" stroke="#ff4f00" stroke-dasharray="6 4"/><text x="152" y="38" font-weight="600" fill="#ff4f00">× 8 micro-batches (gradient accumulation)</text>
+<rect x="155" y="50" width="110" height="56" rx="6" fill="none" stroke="currentColor"/><text x="165" y="72" font-weight="600">sample</text><text x="165" y="90" font-size="12">16 windows, CPU→GPU</text>
+<rect x="285" y="50" width="110" height="56" rx="6" fill="none" stroke="currentColor"/><text x="295" y="72" font-weight="600">forward</text><text x="295" y="90" font-size="12">bf16 autocast</text>
+<rect x="415" y="50" width="110" height="56" rx="6" fill="none" stroke="currentColor"/><text x="425" y="72" font-weight="600">loss / 8</text><text x="425" y="90" font-size="12">cross-entropy</text>
+<rect x="545" y="50" width="100" height="56" rx="6" fill="none" stroke="currentColor"/><text x="555" y="72" font-weight="600">backward</text><text x="555" y="90" font-size="12">grads add up</text>
+<g stroke="currentColor"><line x1="265" y1="78" x2="283" y2="78" marker-end="url(#a4)"/><line x1="395" y1="78" x2="413" y2="78" marker-end="url(#a4)"/><line x1="525" y1="78" x2="543" y2="78" marker-end="url(#a4)"/><line x1="660" y1="70" x2="688" y2="70" marker-end="url(#a4)"/></g>
+<rect x="690" y="40" width="100" height="60" rx="6" fill="none" stroke="currentColor"/><text x="700" y="65" font-weight="600">clip ‖g‖≤1</text>
+<line x1="790" y1="70" x2="808" y2="70" stroke="currentColor" marker-end="url(#a4)"/>
+<rect x="810" y="40" width="110" height="60" rx="6" fill="none" stroke="currentColor"/><text x="820" y="65" font-weight="600">AdamW step</text><text x="820" y="84" font-size="12">+ zero grads</text>
+<line x1="920" y1="70" x2="938" y2="70" stroke="currentColor" marker-end="url(#a4)"/>
+<rect x="940" y="20" width="230" height="100" rx="8" fill="none" stroke="currentColor"/>
+<text x="952" y="44">every 10: print loss, tok/s</text><text x="952" y="68">every 250: eval 5 domains → log.csv</text><text x="952" y="92">every 500: save ckpt.pt (atomic)</text>
+<text x="10" y="160" fill-opacity=".75">One step ≈ 524,288 tokens. At an estimated 120–180K tokens/s on an A100 that is about 3–4.5 seconds, and the whole run is about 6–9 hours. The speed test will replace these guesses with a measured number.</text>
+</g></svg></div></figure>
+
+<div class="grid3">
+<div class="card"><h4>Before the real run</h4>
+<ol><li>Upload <code>data_v2/</code> (19 GB) to the pod's volume.</li>
+<li>Check the GPU with <code>nvidia-smi</code>, and the library versions.</li>
+<li><b>Speed test:</b> 100–200 steps. Confirm the loss starts near 10.4, read tok/s and peak memory, then compute the time and cost.</li>
+<li>Choose <code>--micro-bs</code>: as large as fits.</li>
+<li>Start the real run inside <code>tmux</code> so it survives a disconnect.</li></ol></div>
+<div class="card"><h4>What to watch while it runs</h4>
+<ul><li>Loss: 10.4 → below 6 within a few hundred steps → slow decline.</li>
+<li>A <b>loss spike</b> that doesn't recover, or <code>nan</code>: stop, resume from the last checkpoint with a lower LR.</li>
+<li>tok/s: should be steady. A drop means the data loader or disk is the bottleneck.</li>
+<li>val loss per domain: should track train loss. Overfitting is unlikely below one epoch.</li>
+<li><b>MFU</b> (model FLOPs utilisation) = achieved FLOP/s ÷ 312 TFLOP/s (A100 bf16 peak). 30–45% is typical for small models.</li></ul></div>
+<div class="card"><h4>Checkpoints and resume</h4>
+<p><code>ckpt.pt</code> holds the weights, the AdamW state, the step number, each domain's data position and the run settings. It's written to <code>ckpt.pt.tmp</code> then renamed, so a crash mid-write can't corrupt it. <code>--resume</code> restores all of it and refuses different settings; without <code>--resume</code>, training refuses to overwrite an existing checkpoint. In a CPU test a stopped and resumed run ended with identical weights. Copy checkpoints off the pod, because a stopped pod's container disk can be lost.</p></div>
+</div>
+
+<h3>Words people use about training runs</h3>
+<div class="grid3">
+<div class="card"><h4>Step, batch, micro-batch</h4><p>A step is one weight update. A batch is everything that contributes to it (128 sequences, 524,288 tokens). A micro-batch is what fits in GPU memory at once (16 sequences).</p></div>
+<div class="card"><h4>Epoch</h4><p>One full pass over a dataset. Small datasets train for many epochs. LLMs usually do ≤ 1 to a few, because repeating data more than about 4 times gives clearly diminishing returns.</p></div>
+<div class="card"><h4>Overfitting</h4><p>Train loss keeps falling while val loss rises: the model memorises instead of generalising. Watch the train/val gap. It's very unlikely here because most text is seen once at most.</p></div>
+<div class="card"><h4>Underfitting and capacity</h4><p>A 68M model can't hold everything in 4B tokens. The loss plateaus at a level set mostly by model size. That's the size term in the scaling law, and no amount of extra data removes it.</p></div>
+<div class="card"><h4>Seed and reproducibility</h4><p>Seed 1337 fixes the initial weights and the batch order. GPU kernels are not perfectly deterministic, so two runs with the same seed still differ slightly.</p></div>
+<div class="card"><h4>Scaling laws</h4><p>Loss ≈ E + A/N^α + B/D^β (Chinchilla): N = parameters, D = tokens. About 20 tokens per parameter is compute-optimal, and we use about 59 because small models keep improving past that point.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="eval">
+<div class="wrap">
+<p class="kicker">Chapter 10</p>
+<h2>Evaluation means held-out loss first, then benchmarks scored by likelihood, then reading samples</h2>
+<div class="grid2">
+<div class="prose">
+<h3>Validation loss (built into train.py)</h3>
+<p>Every 250 steps, <code>evaluate()</code> switches the model to eval mode, disables gradients, and averages the loss over the same 640 evenly spaced windows of each domain's <code>val.bin</code>. That's about 2.6M tokens per domain, all from documents the model never trains on. It writes <code>val_cyber</code>, <code>val_general</code>, <code>val_hindi</code>, <code>val_code</code> and <code>val_math</code> to <code>runs/70m/log.csv</code>: 31 rows over the run, ready to plot.</p>
+<h3>Benchmarks for a base model</h3>
+<p>A base model can't follow "Answer A, B, C or D", so multiple-choice benchmarks are scored by <b>likelihood</b>. For each candidate ending, compute the average log-probability the model assigns to it, and pick the highest. The standard tool is EleutherAI's <code>lm-evaluation-harness</code>.</p>
+<ul><li><b>HellaSwag</b> (choose the sensible continuation; chance = 25%), <b>ARC-Easy</b>, <b>PIQA</b>, <b>LAMBADA</b> (predict the last word).</li>
+<li>At 70M expect results only a little above chance on most of these. Their value is comparing <i>our</i> runs (mix A vs mix B, 50M vs 70M), not ranking against big models.</li>
+<li><b>CTI-Bench</b> and similar cyber sets make more sense after SFT. Keep them out of every training stage.</li></ul>
+</div>
+<div class="prose">
+<h3>Reading samples</h3>
+<p><code>python sample.py runs/70m/ckpt.pt "CVE-2024-"</code> generates 120 tokens with temperature 0.8 and top-k 50. Reading samples from several checkpoints shows the learning order. Early on you get random tokens, then plausible words, then grammatical nonsense, then on-topic paragraphs with confidently invented facts. That last stage is <b>hallucination</b>: the model learned what CVE text <i>looks like</i>, not a database of CVEs.</p>
+<div class="note"><b>Fair comparisons.</b> Loss depends on the tokenizer: a tokenizer that splits text into more, easier pieces gets a lower per-token loss. To compare with GPT-2 or Pythia, use bits per byte or benchmark accuracy, never raw loss.</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="gen">
+<div class="wrap">
+<p class="kicker">Chapter 11</p>
+<h2>Generation is the forward pass in a loop: predict one token, append it, repeat</h2>
+<div class="grid2">
+<ol class="steps">
+<li><div><b>Encode</b> the prompt: "CVE-2024-" → ids, shape (1, n).</div></li>
+<li><div><b>Forward pass</b> over all n positions. Keep only the <b>last</b> position's logits: 32,832 scores for the next token.</div></li>
+<li><div><b>Shape the distribution.</b> Divide by temperature (ours 0.8). <b>Top-k</b> keeps the 50 best and sets the rest to −∞. <b>Top-p</b> (nucleus) keeps the smallest set whose probabilities reach p, for example 0.9. A repetition penalty lowers the scores of tokens already used.</div></li>
+<li><div><b>Choose</b>: sample from the softmax (varied output), or take the argmax (<b>greedy</b>: deterministic, often repetitive).</div></li>
+<li><div><b>Append</b> the id and go back to step 2. If the sequence is longer than 4,096, keep only the last 4,096 (<code>idx[:, -4096:]</code>).</div></li>
+<li><div><b>Stop</b> at a stop token (<code>&lt;|end|&gt;</code> for chat, <code>&lt;|endoftext|&gt;</code> for documents) or at a length limit.</div></li>
+<li><div><b>Decode</b> ids → bytes → text. When streaming, the decoder must <b>hold back incomplete UTF-8</b>: a Hindi character's 3 bytes can be split across two tokens, and printing too early shows "&#xFFFD;".</div></li>
+</ol>
+<div class="prose">
+<h3>The KV cache, and why our first version doesn't have one</h3>
+<p>Keys and values of past positions never change, so real inference engines store them (the <b>KV cache</b>). Each new token then runs the model on one position only. For our model that's 2 (K and V) × 16 layers × 512 × 2 bytes = <b>32 KB per token</b>, or 128 MB for a full 4,096 context. Serving has two phases: <b>prefill</b> (process the whole prompt in parallel, limited by compute) and <b>decode</b> (one token at a time, limited by memory bandwidth).</p>
+<p><code>model.generate()</code> in our repo has no cache yet: it re-runs the whole sequence for every new token. That's correct but slower, and fine for testing a 68M model. Adding a cache is a good later exercise. <code>sample.py</code> also doesn't stop at <code>&lt;|endoftext|&gt;</code> yet, so it will continue into a new "document".</p>
+<div class="note"><b>Running it elsewhere.</b> Our architecture matches Llama's, so its weights can be renamed into Hugging Face's Llama format and then converted for llama.cpp (GGUF) or served with vLLM. Quantising to int8 or int4 shrinks it 2–4× with a small quality loss. At 68M parameters it runs on a laptop CPU anyway.</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="sft">
+<div class="wrap">
+<p class="kicker">Chapter 12</p>
+<h2>SFT teaches the base model a format, a role and when to stop, mostly using knowledge it already has</h2>
+<div class="grid2">
+<div class="prose">
+<h3>Before and after</h3>
+<p>A <b>base model</b> only continues documents. Ask it "What is T1059?" and it may continue with three more questions, as if it were a forum page. <b>Supervised fine-tuning (SFT)</b> trains the same network, with the same loss, on conversations rendered into a fixed <b>chat template</b> using our reserved tokens:</p>
+<pre><code>&lt;|system|&gt;You are hextech, a SOC assistant.&lt;|end|&gt;
+&lt;|user|&gt;What does ATT&amp;CK T1059 cover?&lt;|end|&gt;
+&lt;|assistant|&gt;T1059 is Command and Scripting Interpreter:
+adversaries abuse shells such as PowerShell or bash
+to run commands ...&lt;|end|&gt;</code></pre>
+<h3>Loss masking: grade only the assistant</h3>
+<p>The targets for system and user tokens are set to <code>-100</code>, which <code>F.cross_entropy</code> ignores. The model is graded only on the assistant's tokens <b>and its <code>&lt;|end|&gt;</code></b>. Learning to emit <code>&lt;|end|&gt;</code> is how it learns to stop and hand the turn back.</p>
+<div class="toks"><span class="m">&lt;|system|&gt;</span><span class="m">You</span><span class="m">Ġare</span><span class="m">…</span><span class="m">&lt;|end|&gt;</span><span class="m">&lt;|user|&gt;</span><span class="m">What</span><span class="m">Ġdoes</span><span class="m">…</span><span class="m">&lt;|end|&gt;</span><span class="m">&lt;|assistant|&gt;</span><span class="a">T</span><span class="a">105</span><span class="a">9</span><span class="a">Ġis</span><span class="a">ĠCommand</span><span class="a">…</span><span class="a">&lt;|end|&gt;</span></div>
+<p class="small">Faded: context only, no loss. Orange: trained. The <code>&lt;|assistant|&gt;</code> tag itself is given in the prompt at inference time, so it isn't trained.</p>
+</div>
+<div class="prose">
+<h3>How SFT differs from pretraining in practice</h3>
+<table class="stack"><thead><tr><th></th><th>Pretraining</th><th>SFT</th></tr></thead><tbody>
+<tr><td>Data</td><td>4B tokens of raw text</td><td>roughly 10K–1M conversations (about 10–300M tokens)</td></tr>
+<tr><td>Loss on</td><td>every token</td><td>assistant tokens only</td></tr>
+<tr><td>Learning rate</td><td>1e-3 peak</td><td>about 10× lower, short warmup, decay to 0</td></tr>
+<tr><td>Passes</td><td>&lt; 1</td><td>1–3 epochs</td></tr>
+<tr><td>Packing</td><td>shuffled windows</td><td>whole conversations, never cut mid-answer</td></tr>
+<tr><td>Learns</td><td>language, facts, code</td><td>format, role, tone, stopping, tool use</td></tr></tbody></table>
+<p><b>Why "mostly using what it already knows".</b> The LIMA paper (2023) got a strong chat model from only 1,000 careful examples. Their explanation was that knowledge comes from pretraining, and SFT mainly selects a style for presenting it. A 70M model knows far less, so its answers will be fluent but often wrong.</p>
+<p><b>Risks.</b> Too many epochs or too high a learning rate cause <b>catastrophic forgetting</b>: the model loses pretraining ability. Mixing some pretraining text into SFT batches helps. The template used in training must match the one used at inference exactly, down to newlines.</p>
+<p><b>Full fine-tuning or LoRA?</b> LoRA trains small low-rank adapter matrices instead of all weights, which is essential for 7B+ models on small GPUs. At 68M parameters, full fine-tuning is cheap and simpler.</p>
+<p><b>Mid-training</b> is an optional bridge used by nanochat and SmolLM3. It continues pretraining during the learning-rate decay, on higher-quality text plus some chat-formatted data, so SFT starts from a model that has already seen the template.</p>
+</div>
+</div>
+
+<h3>Function calling is SFT on a loop that a program runs</h3>
+<figure><div class="svgbox">
+<svg viewBox="0 0 1180 210" role="img" aria-label="The app sends tools and a question; the model emits a tool call as JSON and stops; the app runs the function and appends the result; the model then writes the final answer.">
+<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="20" width="250" height="120" rx="8" fill="none" stroke="currentColor"/><text x="22" y="42" font-weight="600">1 · App builds the prompt</text>
+<text x="22" y="64" font-family="Geist Mono" font-size="11.5">&lt;|tools|&gt;[{"name":"lookup_cve",</text><text x="22" y="80" font-family="Geist Mono" font-size="11.5"> "parameters":{"id":"string"}}]</text><text x="22" y="96" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;&lt;|user|&gt;Is CVE-2024-3400</text><text x="22" y="112" font-family="Geist Mono" font-size="11.5"> exploited?&lt;|end|&gt;&lt;|assistant|&gt;</text>
+<line x1="260" y1="80" x2="298" y2="80" stroke="currentColor" marker-end="url(#a5)"/>
+<rect x="300" y="20" width="270" height="120" rx="8" fill="none" stroke="#ff4f00"/><text x="312" y="42" font-weight="600">2 · Model emits a call, stops</text>
+<text x="312" y="66" font-family="Geist Mono" font-size="11.5">&lt;|tool_call|&gt;{"name":"lookup_cve",</text><text x="312" y="82" font-family="Geist Mono" font-size="11.5"> "arguments":{"id":"CVE-2024-3400"}}</text><text x="312" y="98" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;</text><text x="312" y="124" font-size="12" fill-opacity=".75">learned from SFT examples</text>
+<line x1="570" y1="80" x2="608" y2="80" stroke="currentColor" marker-end="url(#a5)"/>
+<rect x="610" y="20" width="270" height="120" rx="8" fill="none" stroke="currentColor"/><text x="622" y="42" font-weight="600">3 · App runs real code</text>
+<text x="622" y="64">parse JSON → validate against</text><text x="622" y="82">schema → call the function →</text><text x="622" y="100" font-family="Geist Mono" font-size="11.5">&lt;|tool_result|&gt;{"kev":true,...}</text><text x="622" y="116" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;&lt;|assistant|&gt;</text>
+<line x1="880" y1="80" x2="918" y2="80" stroke="currentColor" marker-end="url(#a5)"/>
+<rect x="920" y="20" width="250" height="120" rx="8" fill="none" stroke="#ff4f00"/><text x="932" y="42" font-weight="600">4 · Model answers</text>
+<text x="932" y="64">"Yes. It is in CISA's KEV list,</text><text x="932" y="82">added April 2024 ..."</text><text x="932" y="100" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;</text>
+<path d="M745 140 V170 H435 V142" fill="none" stroke="currentColor" stroke-dasharray="4 4" marker-end="url(#a5)"/><text x="470" y="192" font-size="12" fill-opacity=".8">the loop can repeat for several tool calls before the final answer</text>
+</g></svg></div>
+<figcaption>The model never runs anything. It only writes text that looks like a call, and the application does the rest. <b>Constrained decoding</b> can force output to match the JSON schema, by masking any token that would break the grammar before sampling. That helps a small model a lot. In training, the tool result text is masked like user text, because the model should read it, not learn to write it.</figcaption></figure>
+<div class="grid2">
+<div class="card"><h4>Data we'd need (not collected yet)</h4>
+<ul><li>General chat: an open instruction dataset such as SmolTalk.</li>
+<li>Cyber Q&amp;A: Primus-Instruct (keep CTI-Bench-derived sets out).</li>
+<li>Tool calls: datasets such as Glaive function-calling, xLAM/APIGen, Hermes function-calling, ToolACE. These names are from memory: check each licence and format first.</li>
+<li>Hindi chat: little exists; translation or synthetic generation would be needed.</li></ul></div>
+<div class="card"><h4>A data-balance lesson from a 42M cyber model</h4><p>VectraYX-Nano, a 42M Spanish cybersecurity model trained from scratch in 2026, reports a tool-use score of zero until the SFT mixture was rebalanced to include more tool-use examples. Their numbers are self-reported and differ between the paper and model cards, but the lesson carries over: at this size, behaviour follows the SFT mix closely.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="after">
+<div class="wrap">
+<p class="kicker">Chapter 13</p>
+<h2>After SFT, preference tuning and reinforcement learning shape which answers the model prefers</h2>
+<div class="grid3">
+<div class="card"><h4>RLHF with PPO</h4><p>People compare pairs of answers. A <b>reward model</b> learns to predict their choice. PPO then updates the chat model to maximise that reward, with a <b>KL penalty</b> that keeps it close to the SFT model. This was InstructGPT's method. It works but is complex: four models in memory and touchy hyperparameters.</p></div>
+<div class="card"><h4>DPO</h4>
+<div class="formula">−log σ( β·[ (log π(y_w) − log π_ref(y_w))
+           − (log π(y_l) − log π_ref(y_l)) ] )</div>
+<p>Uses the same pairs (preferred y_w, rejected y_l) but needs no reward model and no sampling. It raises the preferred answer's likelihood relative to a frozen reference copy. It's offline and its cost is close to SFT's.</p></div>
+<div class="card"><h4>GRPO with verifiable rewards (RLVR)</h4><p>For each prompt, sample a <b>group</b> of answers and score each with a program: is the maths answer right, do the unit tests pass, is the tool-call JSON valid? Advantage = (reward − group mean) / group std, then a policy-gradient step with a KL penalty. There's no critic network. DeepSeek-R1 made it famous. For a 70M model, "valid JSON that matches the tool schema" is a realistic reward; GSM8K maths probably is not.</p></div>
+<div class="card"><h4>Distillation</h4><p>Train the small model on a big model's outputs (synthetic SFT data) or on its full probability distributions (soft targets). This is the main way small models get good. Check the teacher's licence terms before using its outputs.</p></div>
+<div class="card"><h4>Quantise, package, serve</h4><p>Convert to a standard format, quantise (int8/int4), write a <b>model card</b> (data, licences, intended use, limits), and serve it with streaming and stop tokens. Cyber knowledge is dual-use, so think about what the model should refuse.</p></div>
+<div class="card"><h4>Evaluate again</h4><p>After every post-training stage, re-run the base benchmarks (did it forget?) and the chat and tool tests (did it learn?). Keep a fixed set of prompts and read the answers side by side across checkpoints.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="new">
+<div class="wrap">
+<p class="kicker">Chapter 14</p>
+<h2>What's current in late 2026, beyond our setup</h2>
+<p class="small">Found with a web search on 15 December 2026. Many sources are preprints, blogs or self-reported results; treat the numbers as indications.</p>
+<div class="grid2">
+<div class="card"><h4>Architecture has converged, with small extras</h4><p>Small open models mostly share our template: RoPE, RMSNorm, SwiGLU, tied embeddings. Many also use <b>GQA</b> (grouped-query attention: several query heads share one K/V head, which makes the KV cache smaller). IMU-1 (a 430M model on 72B tokens, Feb 2026) adds <b>QK-norm</b> (normalising q and k before the dot product, which stabilises training) and <b>value residuals</b>, and ran its ablations on a <b>70M proxy</b>, our exact size.</p></div>
+<div class="card"><h4>Muon optimizer: promising, smaller gains at scale</h4><p>Muon orthogonalises the momentum update of 2-D weight matrices; embeddings and norms still use AdamW. Moonshot/Kimi report it scales to large LLMs. A Stanford optimizer benchmark measured about 1.3× speed-up at 0.1B parameters, shrinking to about 1.1× at 1.2B, and says the best optimizer depends on the tokens-per-parameter ratio. For us it's a good <i>second</i> experiment after an AdamW baseline.</p></div>
+<div class="card"><h4>Full-stack recipes to learn from</h4><p><b>nanochat</b> (Karpathy) runs the whole chain in one script on 8×H100: Rust BPE tokenizer → pretrain on FineWeb-Edu → mid-train on dialogue → SFT → optional GRPO on GSM8K → evaluate → web chat UI. <b>SmolLM3</b> (Hugging Face, 3B) published its full blueprint: multi-stage pretraining with a changing data mix, then a mid-training stage for long context and reasoning.</p></div>
+<div class="card"><h4>Post-training fits on tiny hardware</h4><p>A public tutorial runs SFT → DPO → GRPO on a 135M model on a single 8 GB GPU with Hugging Face TRL. Our 68M model is in the same class, so the whole post-training chain is affordable, and much of it could even run on the Mac.</p></div>
+<div class="card"><h4>Small domain models trained from scratch</h4><p>VectraYX-Nano (42M, Spanish cybersecurity) used curriculum phases (conversation → cyber → offensive tooling) and native tool use via MCP. L20-Edu-135M (June 2026) documents a single-GPU 135M recipe with a deep-thin shape and FineWeb-Edu. Both are close to what we're doing.</p></div>
+<div class="card"><h4>What this suggests for us</h4><ul><li>First get a clean AdamW baseline (it's what our code does).</li><li>Cheap later ablations: QK-norm, a non-repeating data loader, document masking, Muon.</li><li>Plan SFT around tool-call data balance, and consider mid-training.</li></ul></div>
+</div>
+<p class="small">Sources:
+<a href="https://arxiv.org/html/2602.02522v1">IMU-1</a> ·
+<a href="https://arxiv.org/html/2502.16982v1">Muon is scalable (Moonlight)</a> ·
+<a href="https://arxiv.org/html/2509.02046v2">Fantastic pretraining optimizers</a> ·
+<a href="https://github.com/karpathy/nanochat">nanochat</a> ·
+<a href="https://arxiv.org/pdf/2511.13761">nanochat + DiLoCo (pipeline description)</a> ·
+<a href="https://www.huggingface.co/blog/smollm3">SmolLM3</a> ·
+<a href="https://raw.githubusercontent.com/pochenai/nano-llm-posttraining/main/README.md">nano-llm-posttraining</a> ·
+<a href="https://arxiv.org/pdf/2605.13989">VectraYX-Nano</a> ·
+<a href="https://huggingface.co/papers/2606.22189.md">L20-Edu-135M</a> ·
+<a href="https://arxiv.org/pdf/2507.04136">RL techniques survey</a></p>
+</div>
+</section>
+
+<section class="band" id="hidden">
+<div class="wrap">
+<p class="kicker">Chapter 15</p>
+<h2>Hidden steps checklist: the ones tutorials skip</h2>
+<div class="grid3">
+<div class="card"><h4>Data</h4><ul>
+<li>Licences and gating recorded per source (DATA.md) ✓</li>
+<li>Benchmarks kept out of training (decontamination) ✓</li>
+<li>Exact dedup ✓ · near dedup only upstream</li>
+<li>Validation split by hash, after dedup ✓</li>
+<li>Document separator token ✓</li>
+<li>Quality report read by a human ✓</li></ul></div>
+<div class="card"><h4>Tokenizer</h4><ul>
+<li>Frozen before tokenizing; rebuild never silently retrains it ✓</li>
+<li>Round-trip test on every domain ✓</li>
+<li>Special tokens reserved before training, so no resize later ✓</li>
+<li>Vocabulary is a multiple of 64 for GPU efficiency ✓</li>
+<li>Streaming decode must buffer partial UTF-8 (to do)</li></ul></div>
+<div class="card"><h4>Model and optimizer</h4><ul>
+<li>Scaled init on residual projections ✓</li>
+<li>Warmup, cosine decay, clipping ✓</li>
+<li>No weight decay on norm gains ✓</li>
+<li>bf16 autocast, fp32 loss ✓</li>
+<li>Flash attention via SDPA ✓</li>
+<li>Gradient norm not logged yet: worth adding before the run</li></ul></div>
+<div class="card"><h4>Running</h4><ul>
+<li>Speed test before the paid run (next step)</li>
+<li>Atomic checkpoints + resume ✓</li>
+<li>Copy checkpoints off the pod</li>
+<li>Stop the pod when finished, because billing continues</li>
+<li>Non-overlapping shuffled windows ✓</li></ul></div>
+<div class="card"><h4>Evaluation</h4><ul>
+<li>Per-domain validation loss ✓</li>
+<li>Compare across tokenizers only in bits per byte</li>
+<li>Likelihood-scored benchmarks for the base model</li>
+<li>Fixed prompt set read across checkpoints</li></ul></div>
+<div class="card"><h4>Post-training</h4><ul>
+<li>Template identical in training and inference</li>
+<li>Loss mask: assistant tokens + <code>&lt;|end|&gt;</code> only</li>
+<li>Special-token embeddings are untrained until SFT</li>
+<li>Stop on <code>&lt;|end|&gt;</code>; validate tool JSON</li>
+<li>KV cache for faster generation (later)</li></ul></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="gloss">
+<div class="wrap">
+<h2>Glossary</h2>
+<dl class="gl">
+<dt>Activation</dt><dd>Any intermediate tensor in the forward pass. Activations are saved for the backward pass, which is what makes training memory-heavy.</dd>
+<dt>Autograd</dt><dd>PyTorch's automatic differentiation: it records operations and computes all gradients with the chain rule.</dd>
+<dt>Base model</dt><dd>The pretrained model before SFT. It continues text and does not follow instructions.</dd>
+<dt>BPE</dt><dd>Byte Pair Encoding: a tokenizer built by repeatedly merging the most frequent adjacent pair of symbols.</dd>
+<dt>bf16</dt><dd>16-bit floating point with fp32's range and less precision. Used for fast matrix multiplications.</dd>
+<dt>Causal mask</dt><dd>Prevents a position from attending to later positions, so the model can't see the answer.</dd>
+<dt>Checkpoint</dt><dd>A saved file of weights + optimizer state + step, used to resume or to sample.</dd>
+<dt>Context length</dt><dd>The maximum number of tokens the model attends over at once (4,096).</dd>
+<dt>Cross-entropy</dt><dd>The loss: −log of the probability given to the correct next token.</dd>
+<dt>Embedding</dt><dd>A learned vector per token id (512 numbers each).</dd>
+<dt>Epoch</dt><dd>One full pass over a dataset.</dd>
+<dt>FLOP</dt><dd>One floating-point operation. Training costs about 6 × parameters FLOPs per token.</dd>
+<dt>Gradient</dt><dd>The derivative of the loss with respect to a weight: its direction and size tell how to change the weight.</dd>
+<dt>Gradient accumulation</dt><dd>Summing gradients over several micro-batches before one update, to get a big batch in little memory.</dd>
+<dt>Head (attention)</dt><dd>One of 8 independent attention computations, each 64 dimensions wide.</dd>
+<dt>Logit</dt><dd>A raw score per vocabulary entry before softmax.</dd>
+<dt>LoRA</dt><dd>Fine-tuning small low-rank adapter matrices instead of all weights.</dd>
+<dt>MFU</dt><dd>Model FLOPs utilisation: the share of the GPU's peak compute actually used.</dd>
+<dt>Perplexity</dt><dd>e^loss: the effective number of equally likely choices.</dd>
+<dt>Residual stream</dt><dd>The 512-wide vector per position that every block reads from and adds to.</dd>
+<dt>RMSNorm</dt><dd>Rescales a vector to unit root-mean-square, times a learned gain.</dd>
+<dt>RoPE</dt><dd>Rotary position embedding: rotates q and k by position-dependent angles.</dd>
+<dt>SFT</dt><dd>Supervised fine-tuning on example conversations with a loss mask.</dd>
+<dt>Softmax</dt><dd>Turns scores into probabilities that sum to 1.</dd>
+<dt>SwiGLU</dt><dd>A gated feed-forward layer: down(SiLU(gate·x) ⊙ up·x).</dd>
+<dt>Temperature</dt><dd>Divides logits before softmax at generation time. Below 1 sharpens the distribution, above 1 flattens it.</dd>
+<dt>Token</dt><dd>One vocabulary entry: a byte sequence with an integer id.</dd>
+<dt>Weight tying</dt><dd>Using the embedding matrix also as the output layer.</dd>
+</dl>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap">
+<p><b>hextech-70m</b> · locked plan: 70m config (16 × 512, 68,207,104 parameters) · 4B tokens from <code>data_v2/</code> · context 4,096 · AdamW, LR 1e-3 → 1e-4 · 7,629 steps.</p>
+<p class="small" style="color:inherit;opacity:.8">Numbers from our files: <code>config.py</code>, <code>model.py</code>, <code>train.py</code>, <code>data_v2/*/meta.json</code>, <code>quality_report.json</code> and the tokenizer. Time, cost and memory figures are estimates until the speed test. FineWeb, LIMA, InstructGPT and DeepSeek-R1 details are from memory of the published papers.</p>
+</div>
+</footer>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = n => n.toLocaleString("en-US");
+
+// duplicate bars
+const dups = [["Math",742797,752000],["Code",333229,1107000],["English",42220,3191000],["Cyber",17606,3195410],["Hindi",0,1737000]];
+$("dupbars").innerHTML = dups.map(([d,x,k]) => {
+  const pct = 100 * x / (x + k);
+  return `<div class="bar"><span>${d}</span><i style="width:${Math.max(pct*2,0.4)}%"></i><em>${fmt(x)} · ${pct.toFixed(pct<1?2:1)}%</em></div>`;
+}).join("");
+
+// BPE toy
+const corpus = {low:5, lower:2, newest:6, widest:3};
+let words, rules;
+function bpeReset(){ words = Object.entries(corpus).map(([w,c]) => ({s:[...w], c})); rules = []; bpeDraw(); }
+function bpeStep(){
+  const counts = new Map();
+  for (const w of words) for (let i=0;i<w.s.length-1;i++){ const k = w.s[i]+"\u0001"+w.s[i+1]; counts.set(k,(counts.get(k)||0)+w.c); }
+  let best=null, bc=0;
+  for (const [k,c] of counts) if (c>bc){ best=k; bc=c; }
+  if (!best) return false;
+  const [a,b] = best.split("\u0001");
+  for (const w of words){ const o=[]; for (let i=0;i<w.s.length;i++){ if (i<w.s.length-1 && w.s[i]===a && w.s[i+1]===b){ o.push(a+b); i++; } else o.push(w.s[i]); } w.s=o; }
+  rules.push([a,b,bc]); return true;
+}
+function bpeDraw(){
+  const vocab = new Set(); words.forEach(w => w.s.forEach(t => vocab.add(t)));
+  $("bpeWords").innerHTML = words.map(w => `<div class="row" style="margin:4px 0"><span class="small" style="width:5.5em">×${w.c}</span><span class="toks" style="margin:0">${w.s.map(t=>`<span>${esc(t)}</span>`).join("")}</span></div>`).join("");
+  $("bpeRules").innerHTML = rules.length ? rules.map(([a,b,c],i)=>`<span>${i+1}: ${esc(a)} + ${esc(b)} (${c})</span>`).join("") : `<span class="m">none yet</span>`;
+  const toks = words.reduce((n,w)=>n+w.s.length*w.c,0);
+  $("bpeInfo").textContent = `${rules.length} merges · ${toks} tokens to encode the corpus (started at ${Object.entries(corpus).reduce((n,[w,c])=>n+w.length*c,0)} characters)`;
+}
+$("bpeNext").addEventListener("click", () => { bpeStep(); bpeDraw(); });
+$("bpeRun").addEventListener("click", () => { for (let i=0;i<10;i++) if(!bpeStep()) break; bpeDraw(); });
+$("bpeReset").addEventListener("click", bpeReset);
+bpeReset();
+
+// softmax demo
+const lg = [[" vulnerability",4.1],[" flaw",2.9],[" bug",2.4],[" zero-day",2.1],[" misconfiguration",1.5],[" weakness",1.3],[" the",0.2],[" banana",-2.0]];
+function smx(){
+  const t = +$("temp").value; $("tv").textContent = t.toFixed(2);
+  const m = Math.max(...lg.map(x=>x[1]/t));
+  const e = lg.map(([w,z]) => [w, Math.exp(z/t - m)]);
+  const s = e.reduce((a,x)=>a+x[1],0);
+  const p = e.map(([w,v]) => [w, v/s]);
+  $("smxBars").innerHTML = p.map(([w,v],i) => `<div class="bar"><span>${esc(w)}</span><i ${i?'class="b"':''} style="width:${(v*100).toFixed(1)}%"></i><em>${(v*100).toFixed(1)}%</em></div>`).join("");
+  $("smxLoss").textContent = `If the true next token is " vulnerability", loss = −ln(${p[0][1].toFixed(3)}) = ${(-Math.log(p[0][1])).toFixed(3)}. Probabilities are renormalised over these 8 of the 32,832 tokens.`;
+}
+$("temp").addEventListener("input", smx); smx();
+
+// LR schedule (same formula as train.py)
+const LR=1e-3, MINF=0.1, STEPS=7629, WARM=Math.max(1, Math.floor(0.02*STEPS));
+const lrAt = s => s < WARM ? LR*(s+1)/WARM : LR*(MINF + (1-MINF)*0.5*(1+Math.cos(Math.PI*(s-WARM)/Math.max(1,STEPS-WARM))));
+const svg = $("lrsvg");
+function drawLR(){
+  const W = svg.clientWidth || 600, H = 240, L = 58, R = 16, T = 14, B = 34;
+  const x = s => L + (W-L-R) * s / STEPS, y = v => T + (H-T-B) * (1 - v/LR);
+  let d = ""; for (let s=0; s<=STEPS; s+= s<WARM ? 4 : 25) d += (d?"L":"M") + x(s).toFixed(1) + "," + y(lrAt(s)).toFixed(1);
+  d += "L" + x(STEPS).toFixed(1) + "," + y(lrAt(STEPS)).toFixed(1);
+  const yt = [0, 2.5e-4, 5e-4, 7.5e-4, 1e-3].map(v => `<line x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" stroke-opacity=".12"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end">${v===0?"0":v.toExponential(1).replace("e-","e-")}</text>`).join("");
+  const xt = (W < 520 ? [0, 4000, STEPS] : [0, 2000, 4000, 6000, STEPS]).map(s => `<text x="${x(s)}" y="${H-12}" text-anchor="${s===STEPS?"end":s===0?"start":"middle"}">${fmt(s)}</text>`).join("");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.innerHTML = `<g font-family="Geist, sans-serif" font-size="12" fill="currentColor">${yt}${xt}
+  <path d="${d}" fill="none" stroke="#ff4f00" stroke-width="2.5"/>
+  <line x1="${x(WARM)}" x2="${x(WARM)}" y1="${T}" y2="${H-B}" stroke="currentColor" stroke-dasharray="3 4" stroke-opacity=".5"/>
+  <text x="${x(WARM)+6}" y="${T+12}">warmup ends, step ${WARM}</text>
+  <text x="${W-R}" y="${y(LR*MINF)-8}" text-anchor="end">1e-4 at step ${fmt(STEPS)}</text></g>`;
+}
+const lrObs = new ResizeObserver(drawLR); lrObs.observe(svg);
+}
+</script>
+</body>
+</html>

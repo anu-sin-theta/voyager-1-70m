@@ -1,0 +1,222 @@
+
+<section class="band" id="gen">
+<div class="wrap">
+<p class="kicker">Chapter 11</p>
+<h2>Generation is the forward pass in a loop: predict one token, append it, repeat</h2>
+<div class="grid2">
+<ol class="steps">
+<li><div><b>Encode</b> the prompt: "CVE-2024-" → ids, shape (1, n).</div></li>
+<li><div><b>Forward pass</b> over all n positions. Keep only the <b>last</b> position's logits: 32,832 scores for the next token.</div></li>
+<li><div><b>Shape the distribution.</b> Divide by temperature (ours 0.8). <b>Top-k</b> keeps the 50 best and sets the rest to −∞. <b>Top-p</b> (nucleus) keeps the smallest set whose probabilities reach p, for example 0.9. A repetition penalty lowers the scores of tokens already used.</div></li>
+<li><div><b>Choose</b>: sample from the softmax (varied output), or take the argmax (<b>greedy</b>: deterministic, often repetitive).</div></li>
+<li><div><b>Append</b> the id and go back to step 2. If the sequence is longer than 4,096, keep only the last 4,096 (<code>idx[:, -4096:]</code>).</div></li>
+<li><div><b>Stop</b> at a stop token (<code>&lt;|end|&gt;</code> for chat, <code>&lt;|endoftext|&gt;</code> for documents) or at a length limit.</div></li>
+<li><div><b>Decode</b> ids → bytes → text. When streaming, the decoder must <b>hold back incomplete UTF-8</b>: a Hindi character's 3 bytes can be split across two tokens, and printing too early shows "&#xFFFD;".</div></li>
+</ol>
+<div class="prose">
+<h3>The KV cache, and why our first version doesn't have one</h3>
+<p>Keys and values of past positions never change, so real inference engines store them (the <b>KV cache</b>). Each new token then runs the model on one position only. For our model that's 2 (K and V) × 16 layers × 512 × 2 bytes = <b>32 KB per token</b>, or 128 MB for a full 4,096 context. Serving has two phases: <b>prefill</b> (process the whole prompt in parallel, limited by compute) and <b>decode</b> (one token at a time, limited by memory bandwidth).</p>
+<p><code>model.generate()</code> in our repo has no cache yet: it re-runs the whole sequence for every new token. That's correct but slower, and fine for testing a 68M model. Adding a cache is a good later exercise. <code>sample.py</code> also doesn't stop at <code>&lt;|endoftext|&gt;</code> yet, so it will continue into a new "document".</p>
+<div class="note"><b>Running it elsewhere.</b> Our architecture matches Llama's, so its weights can be renamed into Hugging Face's Llama format and then converted for llama.cpp (GGUF) or served with vLLM. Quantising to int8 or int4 shrinks it 2–4× with a small quality loss. At 68M parameters it runs on a laptop CPU anyway.</div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="sft">
+<div class="wrap">
+<p class="kicker">Chapter 12</p>
+<h2>SFT teaches the base model a format, a role and when to stop, mostly using knowledge it already has</h2>
+<div class="grid2">
+<div class="prose">
+<h3>Before and after</h3>
+<p>A <b>base model</b> only continues documents. Ask it "What is T1059?" and it may continue with three more questions, as if it were a forum page. <b>Supervised fine-tuning (SFT)</b> trains the same network, with the same loss, on conversations rendered into a fixed <b>chat template</b> using our reserved tokens:</p>
+<pre><code>&lt;|system|&gt;You are hextech, a SOC assistant.&lt;|end|&gt;
+&lt;|user|&gt;What does ATT&amp;CK T1059 cover?&lt;|end|&gt;
+&lt;|assistant|&gt;T1059 is Command and Scripting Interpreter:
+adversaries abuse shells such as PowerShell or bash
+to run commands ...&lt;|end|&gt;</code></pre>
+<h3>Loss masking: grade only the assistant</h3>
+<p>The targets for system and user tokens are set to <code>-100</code>, which <code>F.cross_entropy</code> ignores. The model is graded only on the assistant's tokens <b>and its <code>&lt;|end|&gt;</code></b>. Learning to emit <code>&lt;|end|&gt;</code> is how it learns to stop and hand the turn back.</p>
+<div class="toks"><span class="m">&lt;|system|&gt;</span><span class="m">You</span><span class="m">Ġare</span><span class="m">…</span><span class="m">&lt;|end|&gt;</span><span class="m">&lt;|user|&gt;</span><span class="m">What</span><span class="m">Ġdoes</span><span class="m">…</span><span class="m">&lt;|end|&gt;</span><span class="m">&lt;|assistant|&gt;</span><span class="a">T</span><span class="a">105</span><span class="a">9</span><span class="a">Ġis</span><span class="a">ĠCommand</span><span class="a">…</span><span class="a">&lt;|end|&gt;</span></div>
+<p class="small">Faded: context only, no loss. Orange: trained. The <code>&lt;|assistant|&gt;</code> tag itself is given in the prompt at inference time, so it isn't trained.</p>
+</div>
+<div class="prose">
+<h3>How SFT differs from pretraining in practice</h3>
+<table class="stack"><thead><tr><th></th><th>Pretraining</th><th>SFT</th></tr></thead><tbody>
+<tr><td>Data</td><td>4B tokens of raw text</td><td>roughly 10K–1M conversations (about 10–300M tokens)</td></tr>
+<tr><td>Loss on</td><td>every token</td><td>assistant tokens only</td></tr>
+<tr><td>Learning rate</td><td>1e-3 peak</td><td>about 10× lower, short warmup, decay to 0</td></tr>
+<tr><td>Passes</td><td>&lt; 1</td><td>1–3 epochs</td></tr>
+<tr><td>Packing</td><td>shuffled windows</td><td>whole conversations, never cut mid-answer</td></tr>
+<tr><td>Learns</td><td>language, facts, code</td><td>format, role, tone, stopping, tool use</td></tr></tbody></table>
+<p><b>Why "mostly using what it already knows".</b> The LIMA paper (2023) got a strong chat model from only 1,000 careful examples. Their explanation was that knowledge comes from pretraining, and SFT mainly selects a style for presenting it. A 70M model knows far less, so its answers will be fluent but often wrong.</p>
+<p><b>Risks.</b> Too many epochs or too high a learning rate cause <b>catastrophic forgetting</b>: the model loses pretraining ability. Mixing some pretraining text into SFT batches helps. The template used in training must match the one used at inference exactly, down to newlines.</p>
+<p><b>Full fine-tuning or LoRA?</b> LoRA trains small low-rank adapter matrices instead of all weights, which is essential for 7B+ models on small GPUs. At 68M parameters, full fine-tuning is cheap and simpler.</p>
+<p><b>Mid-training</b> is an optional bridge used by nanochat and SmolLM3. It continues pretraining during the learning-rate decay, on higher-quality text plus some chat-formatted data, so SFT starts from a model that has already seen the template.</p>
+</div>
+</div>
+
+<h3>Function calling is SFT on a loop that a program runs</h3>
+<figure><div class="svgbox">
+<svg viewBox="0 0 1180 210" role="img" aria-label="The app sends tools and a question; the model emits a tool call as JSON and stops; the app runs the function and appends the result; the model then writes the final answer.">
+<defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs>
+<g font-family="Geist, sans-serif" font-size="13" fill="currentColor">
+<rect x="10" y="20" width="250" height="120" rx="8" fill="none" stroke="currentColor"/><text x="22" y="42" font-weight="600">1 · App builds the prompt</text>
+<text x="22" y="64" font-family="Geist Mono" font-size="11.5">&lt;|tools|&gt;[{"name":"lookup_cve",</text><text x="22" y="80" font-family="Geist Mono" font-size="11.5"> "parameters":{"id":"string"}}]</text><text x="22" y="96" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;&lt;|user|&gt;Is CVE-2024-3400</text><text x="22" y="112" font-family="Geist Mono" font-size="11.5"> exploited?&lt;|end|&gt;&lt;|assistant|&gt;</text>
+<line x1="260" y1="80" x2="298" y2="80" stroke="currentColor" marker-end="url(#a5)"/>
+<rect x="300" y="20" width="270" height="120" rx="8" fill="none" stroke="#ff4f00"/><text x="312" y="42" font-weight="600">2 · Model emits a call, stops</text>
+<text x="312" y="66" font-family="Geist Mono" font-size="11.5">&lt;|tool_call|&gt;{"name":"lookup_cve",</text><text x="312" y="82" font-family="Geist Mono" font-size="11.5"> "arguments":{"id":"CVE-2024-3400"}}</text><text x="312" y="98" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;</text><text x="312" y="124" font-size="12" fill-opacity=".75">learned from SFT examples</text>
+<line x1="570" y1="80" x2="608" y2="80" stroke="currentColor" marker-end="url(#a5)"/>
+<rect x="610" y="20" width="270" height="120" rx="8" fill="none" stroke="currentColor"/><text x="622" y="42" font-weight="600">3 · App runs real code</text>
+<text x="622" y="64">parse JSON → validate against</text><text x="622" y="82">schema → call the function →</text><text x="622" y="100" font-family="Geist Mono" font-size="11.5">&lt;|tool_result|&gt;{"kev":true,...}</text><text x="622" y="116" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;&lt;|assistant|&gt;</text>
+<line x1="880" y1="80" x2="918" y2="80" stroke="currentColor" marker-end="url(#a5)"/>
+<rect x="920" y="20" width="250" height="120" rx="8" fill="none" stroke="#ff4f00"/><text x="932" y="42" font-weight="600">4 · Model answers</text>
+<text x="932" y="64">"Yes. It is in CISA's KEV list,</text><text x="932" y="82">added April 2024 ..."</text><text x="932" y="100" font-family="Geist Mono" font-size="11.5">&lt;|end|&gt;</text>
+<path d="M745 140 V170 H435 V142" fill="none" stroke="currentColor" stroke-dasharray="4 4" marker-end="url(#a5)"/><text x="470" y="192" font-size="12" fill-opacity=".8">the loop can repeat for several tool calls before the final answer</text>
+</g></svg></div>
+<figcaption>The model never runs anything. It only writes text that looks like a call, and the application does the rest. <b>Constrained decoding</b> can force output to match the JSON schema, by masking any token that would break the grammar before sampling. That helps a small model a lot. In training, the tool result text is masked like user text, because the model should read it, not learn to write it.</figcaption></figure>
+<div class="grid2">
+<div class="card"><h4>Data we'd need (not collected yet)</h4>
+<ul><li>General chat: an open instruction dataset such as SmolTalk.</li>
+<li>Cyber Q&amp;A: Primus-Instruct (keep CTI-Bench-derived sets out).</li>
+<li>Tool calls: datasets such as Glaive function-calling, xLAM/APIGen, Hermes function-calling, ToolACE. These names are from memory: check each licence and format first.</li>
+<li>Hindi chat: little exists; translation or synthetic generation would be needed.</li></ul></div>
+<div class="card"><h4>A data-balance lesson from a 42M cyber model</h4><p>VectraYX-Nano, a 42M Spanish cybersecurity model trained from scratch in 2026, reports a tool-use score of zero until the SFT mixture was rebalanced to include more tool-use examples. Their numbers are self-reported and differ between the paper and model cards, but the lesson carries over: at this size, behaviour follows the SFT mix closely.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="after">
+<div class="wrap">
+<p class="kicker">Chapter 13</p>
+<h2>After SFT, preference tuning and reinforcement learning shape which answers the model prefers</h2>
+<div class="grid3">
+<div class="card"><h4>RLHF with PPO</h4><p>People compare pairs of answers. A <b>reward model</b> learns to predict their choice. PPO then updates the chat model to maximise that reward, with a <b>KL penalty</b> that keeps it close to the SFT model. This was InstructGPT's method. It works but is complex: four models in memory and touchy hyperparameters.</p></div>
+<div class="card"><h4>DPO</h4>
+<div class="formula">−log σ( β·[ (log π(y_w) − log π_ref(y_w))
+           − (log π(y_l) − log π_ref(y_l)) ] )</div>
+<p>Uses the same pairs (preferred y_w, rejected y_l) but needs no reward model and no sampling. It raises the preferred answer's likelihood relative to a frozen reference copy. It's offline and its cost is close to SFT's.</p></div>
+<div class="card"><h4>GRPO with verifiable rewards (RLVR)</h4><p>For each prompt, sample a <b>group</b> of answers and score each with a program: is the maths answer right, do the unit tests pass, is the tool-call JSON valid? Advantage = (reward − group mean) / group std, then a policy-gradient step with a KL penalty. There's no critic network. DeepSeek-R1 made it famous. For a 70M model, "valid JSON that matches the tool schema" is a realistic reward; GSM8K maths probably is not.</p></div>
+<div class="card"><h4>Distillation</h4><p>Train the small model on a big model's outputs (synthetic SFT data) or on its full probability distributions (soft targets). This is the main way small models get good. Check the teacher's licence terms before using its outputs.</p></div>
+<div class="card"><h4>Quantise, package, serve</h4><p>Convert to a standard format, quantise (int8/int4), write a <b>model card</b> (data, licences, intended use, limits), and serve it with streaming and stop tokens. Cyber knowledge is dual-use, so think about what the model should refuse.</p></div>
+<div class="card"><h4>Evaluate again</h4><p>After every post-training stage, re-run the base benchmarks (did it forget?) and the chat and tool tests (did it learn?). Keep a fixed set of prompts and read the answers side by side across checkpoints.</p></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="new">
+<div class="wrap">
+<p class="kicker">Chapter 14</p>
+<h2>What's current in late 2026, beyond our setup</h2>
+<p class="small">Found with a web search on 15 December 2026. Many sources are preprints, blogs or self-reported results; treat the numbers as indications.</p>
+<div class="grid2">
+<div class="card"><h4>Architecture has converged, with small extras</h4><p>Small open models mostly share our template: RoPE, RMSNorm, SwiGLU, tied embeddings. Many also use <b>GQA</b> (grouped-query attention: several query heads share one K/V head, which makes the KV cache smaller). IMU-1 (a 430M model on 72B tokens, Feb 2026) adds <b>QK-norm</b> (normalising q and k before the dot product, which stabilises training) and <b>value residuals</b>, and ran its ablations on a <b>70M proxy</b>, our exact size.</p></div>
+<div class="card"><h4>Muon optimizer: promising, smaller gains at scale</h4><p>Muon orthogonalises the momentum update of 2-D weight matrices; embeddings and norms still use AdamW. Moonshot/Kimi report it scales to large LLMs. A Stanford optimizer benchmark measured about 1.3× speed-up at 0.1B parameters, shrinking to about 1.1× at 1.2B, and says the best optimizer depends on the tokens-per-parameter ratio. For us it's a good <i>second</i> experiment after an AdamW baseline.</p></div>
+<div class="card"><h4>Full-stack recipes to learn from</h4><p><b>nanochat</b> (Karpathy) runs the whole chain in one script on 8×H100: Rust BPE tokenizer → pretrain on FineWeb-Edu → mid-train on dialogue → SFT → optional GRPO on GSM8K → evaluate → web chat UI. <b>SmolLM3</b> (Hugging Face, 3B) published its full blueprint: multi-stage pretraining with a changing data mix, then a mid-training stage for long context and reasoning.</p></div>
+<div class="card"><h4>Post-training fits on tiny hardware</h4><p>A public tutorial runs SFT → DPO → GRPO on a 135M model on a single 8 GB GPU with Hugging Face TRL. Our 68M model is in the same class, so the whole post-training chain is affordable, and much of it could even run on the Mac.</p></div>
+<div class="card"><h4>Small domain models trained from scratch</h4><p>VectraYX-Nano (42M, Spanish cybersecurity) used curriculum phases (conversation → cyber → offensive tooling) and native tool use via MCP. L20-Edu-135M (June 2026) documents a single-GPU 135M recipe with a deep-thin shape and FineWeb-Edu. Both are close to what we're doing.</p></div>
+<div class="card"><h4>What this suggests for us</h4><ul><li>First get a clean AdamW baseline (it's what our code does).</li><li>Cheap later ablations: QK-norm, a non-repeating data loader, document masking, Muon.</li><li>Plan SFT around tool-call data balance, and consider mid-training.</li></ul></div>
+</div>
+<p class="small">Sources:
+<a href="https://arxiv.org/html/2602.02522v1">IMU-1</a> ·
+<a href="https://arxiv.org/html/2502.16982v1">Muon is scalable (Moonlight)</a> ·
+<a href="https://arxiv.org/html/2509.02046v2">Fantastic pretraining optimizers</a> ·
+<a href="https://github.com/karpathy/nanochat">nanochat</a> ·
+<a href="https://arxiv.org/pdf/2511.13761">nanochat + DiLoCo (pipeline description)</a> ·
+<a href="https://www.huggingface.co/blog/smollm3">SmolLM3</a> ·
+<a href="https://raw.githubusercontent.com/pochenai/nano-llm-posttraining/main/README.md">nano-llm-posttraining</a> ·
+<a href="https://arxiv.org/pdf/2605.13989">VectraYX-Nano</a> ·
+<a href="https://huggingface.co/papers/2606.22189.md">L20-Edu-135M</a> ·
+<a href="https://arxiv.org/pdf/2507.04136">RL techniques survey</a></p>
+</div>
+</section>
+
+<section class="band" id="hidden">
+<div class="wrap">
+<p class="kicker">Chapter 15</p>
+<h2>Hidden steps checklist: the ones tutorials skip</h2>
+<div class="grid3">
+<div class="card"><h4>Data</h4><ul>
+<li>Licences and gating recorded per source (DATA.md) ✓</li>
+<li>Benchmarks kept out of training (decontamination) ✓</li>
+<li>Exact dedup ✓ · near dedup only upstream</li>
+<li>Validation split by hash, after dedup ✓</li>
+<li>Document separator token ✓</li>
+<li>Quality report read by a human ✓</li></ul></div>
+<div class="card"><h4>Tokenizer</h4><ul>
+<li>Frozen before tokenizing; rebuild never silently retrains it ✓</li>
+<li>Round-trip test on every domain ✓</li>
+<li>Special tokens reserved before training, so no resize later ✓</li>
+<li>Vocabulary is a multiple of 64 for GPU efficiency ✓</li>
+<li>Streaming decode must buffer partial UTF-8 (to do)</li></ul></div>
+<div class="card"><h4>Model and optimizer</h4><ul>
+<li>Scaled init on residual projections ✓</li>
+<li>Warmup, cosine decay, clipping ✓</li>
+<li>No weight decay on norm gains ✓</li>
+<li>bf16 autocast, fp32 loss ✓</li>
+<li>Flash attention via SDPA ✓</li>
+<li>Gradient norm not logged yet: worth adding before the run</li></ul></div>
+<div class="card"><h4>Running</h4><ul>
+<li>Speed test before the paid run (next step)</li>
+<li>Atomic checkpoints + resume ✓</li>
+<li>Copy checkpoints off the pod</li>
+<li>Stop the pod when finished, because billing continues</li>
+<li>Non-overlapping shuffled windows ✓</li></ul></div>
+<div class="card"><h4>Evaluation</h4><ul>
+<li>Per-domain validation loss ✓</li>
+<li>Compare across tokenizers only in bits per byte</li>
+<li>Likelihood-scored benchmarks for the base model</li>
+<li>Fixed prompt set read across checkpoints</li></ul></div>
+<div class="card"><h4>Post-training</h4><ul>
+<li>Template identical in training and inference</li>
+<li>Loss mask: assistant tokens + <code>&lt;|end|&gt;</code> only</li>
+<li>Special-token embeddings are untrained until SFT</li>
+<li>Stop on <code>&lt;|end|&gt;</code>; validate tool JSON</li>
+<li>KV cache for faster generation (later)</li></ul></div>
+</div>
+</div>
+</section>
+
+<section class="band" id="gloss">
+<div class="wrap">
+<h2>Glossary</h2>
+<dl class="gl">
+<dt>Activation</dt><dd>Any intermediate tensor in the forward pass. Activations are saved for the backward pass, which is what makes training memory-heavy.</dd>
+<dt>Autograd</dt><dd>PyTorch's automatic differentiation: it records operations and computes all gradients with the chain rule.</dd>
+<dt>Base model</dt><dd>The pretrained model before SFT. It continues text and does not follow instructions.</dd>
+<dt>BPE</dt><dd>Byte Pair Encoding: a tokenizer built by repeatedly merging the most frequent adjacent pair of symbols.</dd>
+<dt>bf16</dt><dd>16-bit floating point with fp32's range and less precision. Used for fast matrix multiplications.</dd>
+<dt>Causal mask</dt><dd>Prevents a position from attending to later positions, so the model can't see the answer.</dd>
+<dt>Checkpoint</dt><dd>A saved file of weights + optimizer state + step, used to resume or to sample.</dd>
+<dt>Context length</dt><dd>The maximum number of tokens the model attends over at once (4,096).</dd>
+<dt>Cross-entropy</dt><dd>The loss: −log of the probability given to the correct next token.</dd>
+<dt>Embedding</dt><dd>A learned vector per token id (512 numbers each).</dd>
+<dt>Epoch</dt><dd>One full pass over a dataset.</dd>
+<dt>FLOP</dt><dd>One floating-point operation. Training costs about 6 × parameters FLOPs per token.</dd>
+<dt>Gradient</dt><dd>The derivative of the loss with respect to a weight: its direction and size tell how to change the weight.</dd>
+<dt>Gradient accumulation</dt><dd>Summing gradients over several micro-batches before one update, to get a big batch in little memory.</dd>
+<dt>Head (attention)</dt><dd>One of 8 independent attention computations, each 64 dimensions wide.</dd>
+<dt>Logit</dt><dd>A raw score per vocabulary entry before softmax.</dd>
+<dt>LoRA</dt><dd>Fine-tuning small low-rank adapter matrices instead of all weights.</dd>
+<dt>MFU</dt><dd>Model FLOPs utilisation: the share of the GPU's peak compute actually used.</dd>
+<dt>Perplexity</dt><dd>e^loss: the effective number of equally likely choices.</dd>
+<dt>Residual stream</dt><dd>The 512-wide vector per position that every block reads from and adds to.</dd>
+<dt>RMSNorm</dt><dd>Rescales a vector to unit root-mean-square, times a learned gain.</dd>
+<dt>RoPE</dt><dd>Rotary position embedding: rotates q and k by position-dependent angles.</dd>
+<dt>SFT</dt><dd>Supervised fine-tuning on example conversations with a loss mask.</dd>
+<dt>Softmax</dt><dd>Turns scores into probabilities that sum to 1.</dd>
+<dt>SwiGLU</dt><dd>A gated feed-forward layer: down(SiLU(gate·x) ⊙ up·x).</dd>
+<dt>Temperature</dt><dd>Divides logits before softmax at generation time. Below 1 sharpens the distribution, above 1 flattens it.</dd>
+<dt>Token</dt><dd>One vocabulary entry: a byte sequence with an integer id.</dd>
+<dt>Weight tying</dt><dd>Using the embedding matrix also as the output layer.</dd>
+</dl>
+</div>
+</section>
+
+<footer class="band">
+<div class="wrap">
+<p><b>hextech-70m</b> · locked plan: 70m config (16 × 512, 68,207,104 parameters) · 4B tokens from <code>data_v2/</code> · context 4,096 · AdamW, LR 1e-3 → 1e-4 · 7,629 steps.</p>
+<p class="small" style="color:inherit;opacity:.8">Numbers from our files: <code>config.py</code>, <code>model.py</code>, <code>train.py</code>, <code>data_v2/*/meta.json</code>, <code>quality_report.json</code> and the tokenizer. Time, cost and memory figures are estimates until the speed test. FineWeb, LIMA, InstructGPT and DeepSeek-R1 details are from memory of the published papers.</p>
+</div>
+</footer>
