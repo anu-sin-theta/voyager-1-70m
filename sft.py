@@ -1,7 +1,7 @@
 import argparse, json, math, os, random, time
 import torch
 from tokenizers import Tokenizer
-from model import GPT
+from model import VoyagerLM
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--init", default="runs/70m_final/ckpt.pt")
@@ -74,7 +74,7 @@ def batch(items):
 
 # ---- model
 ck = torch.load(a.init, map_location="cpu", weights_only=False)
-model = GPT(ck["cfg"]); model.load_state_dict(ck["model"]); model.to(dev).train()
+model = VoyagerLM(ck["cfg"]); model.load_state_dict(ck["model"]); model.to(dev).train()
 decay = [p for p in model.parameters() if p.dim() >= 2]
 nodecay = [p for p in model.parameters() if p.dim() < 2]
 opt = torch.optim.AdamW([{"params": decay, "weight_decay": a.wd}, {"params": nodecay, "weight_decay": 0.0}],

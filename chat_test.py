@@ -4,13 +4,13 @@
 """
 import sys, json, re, torch
 from tokenizers import Tokenizer
-from model import GPT
+from model import VoyagerLM
 import tools_sandbox as g
 
 path = next((x for x in sys.argv[1:] if not x.startswith("-")), "runs/sft/ckpt.pt")
 dev = "mps" if torch.backends.mps.is_available() else "cpu"
 ck = torch.load(path, map_location="cpu", weights_only=False)
-model = GPT(ck["cfg"]); model.load_state_dict(ck["model"]); model.eval().to(dev)
+model = VoyagerLM(ck["cfg"]); model.load_state_dict(ck["model"]); model.eval().to(dev)
 tok = Tokenizer.from_file("tokenizer/tokenizer.json")
 END = tok.token_to_id("<|end|>")
 J = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)

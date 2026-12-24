@@ -8,7 +8,7 @@ import argparse, csv, json, math, os, time
 import numpy as np, torch
 
 import config
-from model import GPT
+from model import VoyagerLM
 
 
 def parse_int(s):
@@ -113,7 +113,7 @@ def train_batch(rng, n):
 
 
 # ---- model / optimizer ----
-model = GPT(cfg).to(dev)
+model = VoyagerLM(cfg).to(dev)
 print(f"model {a.model}: {model.n_params()/1e6:.1f}M params | device {dev} | lr {lr}")
 decay = [p for p in model.parameters() if p.dim() >= 2]
 nodecay = [p for p in model.parameters() if p.dim() < 2]

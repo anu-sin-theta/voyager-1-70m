@@ -3,12 +3,12 @@
 Type the start of a text; it writes the rest. Commands: :t 0.7 (temperature)  :n 150 (max new tokens)  :k 40 (top-k)  :q (quit)"""
 import sys, torch
 from tokenizers import Tokenizer
-from model import GPT
+from model import VoyagerLM
 
 path = sys.argv[1] if len(sys.argv) > 1 else "runs/70m_final/ckpt.pt"
 dev = "mps" if torch.backends.mps.is_available() else "cpu"
 ck = torch.load(path, map_location="cpu", weights_only=False)
-model = GPT(ck["cfg"]); model.load_state_dict(ck["model"]); model.eval().to(dev)
+model = VoyagerLM(ck["cfg"]); model.load_state_dict(ck["model"]); model.eval().to(dev)
 tok = Tokenizer.from_file("tokenizer/tokenizer.json")
 stop = {tok.token_to_id("<|endoftext|>")}
 t, n, k = 0.8, 150, 50

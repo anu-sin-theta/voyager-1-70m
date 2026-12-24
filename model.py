@@ -63,7 +63,7 @@ class Block(nn.Module):
         return x + self.mlp(self.n2(x))
 
 
-class GPT(nn.Module):
+class VoyagerLM(nn.Module):
     def __init__(self, c: ModelConfig):
         super().__init__()
         self.c = c
