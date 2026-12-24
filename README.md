@@ -117,7 +117,7 @@ The last one is real too. It sums up the model well: it often picks the right to
 
 ## Try it yourself
 
-The model files (GGUF and PyTorch weights) are on the **[latest GitHub release](https://github.com/anu-sin-theta/voyager-1-70m/releases/latest)**, and also on Hugging Face: **[Anubhav00/voyager-1-70m](https://huggingface.co/Anubhav00/voyager-1-70m)**. They are too big to keep in the git history.
+The model files (GGUF and PyTorch weights) are on the **[latest GitHub release](https://github.com/anu-sin-theta/voyager-1-70m/releases/latest)**. The GGUF files are also on Hugging Face: **[Anubhav00/voyager-1-70m](https://huggingface.co/Anubhav00/voyager-1-70m)**. They are too big to keep in the git history.
 
 **With llama.cpp:**
 
